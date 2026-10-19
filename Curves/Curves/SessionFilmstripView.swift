@@ -4,19 +4,20 @@ import PhotoCatalog
 /// Shared by `CompactPhotoThumbnail` and `FilmstripThumbnail` — same cache/decode path
 /// `PhotoThumbnailCell.loadThumbnail` uses, factored out since both need it with different chrome
 /// wrapped around it.
-private func loadCachedThumbnail(for asset: PhotoAsset) async -> CGImage? {
+private func loadCachedThumbnail(for asset: PhotoAsset) async -> (CGImage?, FileAvailability?) {
     let key = asset.filePath
     if let cached = ThumbnailCache.shared.image(for: key) {
-        return cached
+        return (cached, nil)
     }
     let url = asset.resolvedURL()
-    let image = await Task.detached(priority: .userInitiated) {
-        ThumbnailProvider.thumbnail(for: url)
+    let (image, failure) = await Task.detached(priority: .userInitiated) { () -> (CGImage?, FileAvailability?) in
+        if let image = ThumbnailProvider.thumbnail(for: url) { return (image, nil) }
+        return (nil, FileAvailability.diagnose(url))
     }.value
     if let image {
         ThumbnailCache.shared.setImage(image, for: key)
     }
-    return image
+    return (image, failure)
 }
 
 /// A small, fixed-size square thumbnail — used by `StagesSidebarView`'s "Stack" section, next to a
@@ -28,6 +29,7 @@ struct CompactPhotoThumbnail: View {
     var size: CGFloat = 96
 
     @State private var thumbnail: CGImage?
+    @State private var unavailability: FileAvailability?
     @Environment(ColorSchemeStore.self) private var uiColors
 
     var body: some View {
@@ -37,6 +39,10 @@ struct CompactPhotoThumbnail: View {
                 Image(decorative: thumbnail, scale: 1)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
+            } else if let unavailability {
+                Image(systemName: unavailability.symbolName)
+                    .foregroundStyle(.secondary)
+                    .help(unavailability.shortDescription)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -47,8 +53,8 @@ struct CompactPhotoThumbnail: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(isCurrent ? uiColors.accentColor : .clear, lineWidth: 3)
         )
-        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)") {
-            thumbnail = await loadCachedThumbnail(for: asset)
+        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
+            (thumbnail, unavailability) = await loadCachedThumbnail(for: asset)
         }
     }
 }
@@ -64,6 +70,7 @@ private struct FilmstripThumbnail: View {
     let stackCount: Int
 
     @State private var thumbnail: CGImage?
+    @State private var unavailability: FileAvailability?
     @Environment(ColorSchemeStore.self) private var uiColors
 
     /// From the *loaded thumbnail's* own pixel dimensions, not `asset.pixelWidth`/`pixelHeight` —
@@ -87,7 +94,13 @@ private struct FilmstripThumbnail: View {
             } else {
                 Color.gray.opacity(0.15)
                     .aspectRatio(aspectRatio, contentMode: .fit)
-                ProgressView().controlSize(.small)
+                if let unavailability {
+                    Image(systemName: unavailability.symbolName)
+                        .foregroundStyle(.secondary)
+                        .help(unavailability.shortDescription)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -98,8 +111,8 @@ private struct FilmstripThumbnail: View {
             }
         }
         .overlay(alignment: .bottomLeading) { stackBadge }
-        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)") {
-            thumbnail = await loadCachedThumbnail(for: asset)
+        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
+            (thumbnail, unavailability) = await loadCachedThumbnail(for: asset)
         }
     }
 

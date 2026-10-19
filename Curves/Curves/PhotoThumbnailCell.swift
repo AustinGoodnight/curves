@@ -151,6 +151,9 @@ struct PhotoThumbnailCell: View {
     var onOpenEditor: (() -> Void)? = nil
 
     @State private var thumbnail: CGImage?
+    /// Set when the thumbnail load failed — replaces the spinner, which would otherwise spin
+    /// forever for a file that's never coming (e.g. its external drive is unplugged).
+    @State private var unavailability: FileAvailability?
     @State private var isHovering = false
 
     var body: some View {
@@ -187,6 +190,15 @@ struct PhotoThumbnailCell: View {
                         Image(decorative: thumbnail, scale: 1)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
+                    } else if let unavailability {
+                        VStack(spacing: 4) {
+                            Image(systemName: unavailability.symbolName)
+                                .font(.title3)
+                            Text(unavailability.shortDescription)
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(.secondary)
+                        .help(unavailabilityHelp(unavailability))
                     } else {
                         ProgressView()
                             .controlSize(.small)
@@ -233,7 +245,7 @@ struct PhotoThumbnailCell: View {
                 .truncationMode(.middle)
                 .foregroundStyle(.secondary)
         }
-        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)") {
+        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
             await loadThumbnail()
         }
     }
@@ -356,15 +368,26 @@ struct PhotoThumbnailCell: View {
         let key = asset.filePath
         if let cached = ThumbnailCache.shared.image(for: key) {
             thumbnail = cached
+            unavailability = nil
             return
         }
         let url = asset.resolvedURL()
-        let image = await Task.detached(priority: .userInitiated) {
-            ThumbnailProvider.thumbnail(for: url)
+        let (image, failure) = await Task.detached(priority: .userInitiated) { () -> (CGImage?, FileAvailability?) in
+            if let image = ThumbnailProvider.thumbnail(for: url) { return (image, nil) }
+            return (nil, FileAvailability.diagnose(url))
         }.value
         if let image {
             ThumbnailCache.shared.setImage(image, for: key)
             thumbnail = image
+        }
+        unavailability = failure
+    }
+
+    private func unavailabilityHelp(_ availability: FileAvailability) -> String {
+        switch availability {
+        case .volumeDisconnected(let name): "“\(name)” isn’t connected. Plug it back in to load \(asset.fileName)."
+        case .missing: "\(asset.fileName) isn’t at \(asset.filePath) anymore."
+        case .unreadable: "\(asset.fileName) couldn’t be decoded."
         }
     }
 }

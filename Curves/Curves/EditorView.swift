@@ -274,6 +274,8 @@ struct EditorView: View {
                                 .padding(.bottom, 16)
                             }
                         }
+                    } else if let loadFailure = coordinator.loadFailure {
+                        UnavailableFileView(availability: loadFailure, asset: asset)
                     } else {
                         ProgressView("Decoding RAW…")
                             .tint(.white)
@@ -321,6 +323,18 @@ struct EditorView: View {
                 baseParams: rawBaseParameters(for: asset),
                 stageStack: activeStages.map { stageParameters(for: $0, detailEnabled: asset.editDetailEnabled) }
             )
+        }
+        // A drive reconnecting while this photo's "drive disconnected" message is up — retry the
+        // load so the photo just appears, rather than making the user back out and reopen it.
+        .onChange(of: VolumeMountMonitor.shared.generation) {
+            guard coordinator.loadFailure != nil else { return }
+            Task {
+                await coordinator.loadAndRender(
+                    url: asset.resolvedURL(),
+                    baseParams: rawBaseParameters(for: asset),
+                    stageStack: activeStages.map { stageParameters(for: $0, detailEnabled: asset.editDetailEnabled) }
+                )
+            }
         }
         // Keyed on the id, not `jpgPreviewAsset` itself — `PhotoAsset`'s own `Equatable` is
         // identity-based (see `DetailStore`'s doc comment elsewhere in this app), so this would
@@ -629,5 +643,43 @@ private struct ZoomableImagePane: View {
             width: min(max(offset.width, -maxX), maxX),
             height: min(max(offset.height, -maxY), maxY)
         )
+    }
+}
+
+/// Shown in place of the preview when `EditorRenderCoordinator.loadAndRender` couldn't open the
+/// asset's original — see `FileAvailability` for the cases.
+private struct UnavailableFileView: View {
+    let availability: FileAvailability
+    let asset: PhotoAsset
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: availability.symbolName)
+                .font(.system(size: 36))
+            Text(title)
+                .font(.headline)
+            Text(message)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .opacity(0.7)
+                .frame(maxWidth: 360)
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var title: String {
+        switch availability {
+        case .volumeDisconnected(let name): "“\(name)” is disconnected"
+        case .missing: "File not found"
+        case .unreadable: "Couldn’t decode this file"
+        }
+    }
+
+    private var message: String {
+        switch availability {
+        case .volumeDisconnected: "\(asset.fileName) lives on a drive that isn’t connected. Plug it back in and the photo will load."
+        case .missing: "\(asset.fileName) is no longer at \(asset.filePath). It may have been moved, renamed, or deleted."
+        case .unreadable: "\(asset.fileName) is there, but it couldn’t be read. The file may be damaged or in a format this Mac doesn’t support."
+        }
     }
 }

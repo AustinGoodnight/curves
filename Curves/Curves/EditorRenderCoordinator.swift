@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PhotoCatalog
 import RawEngine
 
 /// Owns the renderer, the current preview image, and the histograms — split out of `EditorView`
@@ -26,6 +27,10 @@ final class EditorRenderCoordinator {
     private(set) var waveformImage: CGImage?
     private(set) var vectorscopeImage: CGImage?
     private(set) var isReady = false
+    /// Why the last `loadAndRender` couldn't open its file — `nil` while loading or once loaded.
+    /// Lets `EditorView` say "drive disconnected"/"file missing" instead of showing its decoding
+    /// spinner forever for a file that's never going to load.
+    private(set) var loadFailure: FileAvailability?
 
     /// Called with a freshly-rendered, non-draft preview whenever one finishes — `EditorView` uses
     /// this only to refresh the cached grid/filmstrip thumbnail so it reflects the edit (see
@@ -72,12 +77,14 @@ final class EditorRenderCoordinator {
     func loadAndRender(url: URL, baseParams: RawBaseParameters, stageStack: [StageParameters]) async {
         targetMaxPixelSize = Self.basePreviewPixelSize
         let request = RenderRequest(baseParams: baseParams, stageStack: stageStack, maxPixelSize: targetMaxPixelSize)
-        let (loaded, image) = await Task.detached(priority: .userInitiated) { [renderer] () -> (Bool, CGImage?) in
+        loadFailure = nil
+        let (loaded, image, failure) = await Task.detached(priority: .userInitiated) { [renderer] () -> (Bool, CGImage?, FileAvailability?) in
             let loaded = renderer.load(url: url)
-            guard loaded else { return (false, nil) }
-            return (true, renderer.renderPreview(baseParams: request.baseParams, stageStack: request.stageStack, maxPixelSize: request.maxPixelSize))
+            guard loaded else { return (false, nil, FileAvailability.diagnose(url)) }
+            return (true, renderer.renderPreview(baseParams: request.baseParams, stageStack: request.stageStack, maxPixelSize: request.maxPixelSize), nil)
         }.value
         isReady = loaded
+        loadFailure = failure
         previewImage = image
         lastRenderedParams = request
         if let image {

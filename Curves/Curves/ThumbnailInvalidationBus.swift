@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// One per asset (keyed by `PhotoAsset.filePath`), bumped whenever that asset's entry in
 /// `ThumbnailCache` changes so a thumbnail view can notice without polling. A dedicated
@@ -34,5 +34,27 @@ final class ThumbnailInvalidationBus: @unchecked Sendable {
 
     func bump(_ key: String) {
         box(for: key).value += 1
+    }
+}
+
+/// Bumped whenever any volume mounts, so views showing a "drive disconnected" placeholder (see
+/// `FileAvailability`) retry on their own once the drive is plugged back in, instead of needing
+/// the user to scroll away and back or reopen the editor. One shared counter is fine here, unlike
+/// `ThumbnailInvalidationBus`'s per-key boxes: mounts are rare, so invalidating every visible
+/// thumbnail cell on one is a non-issue (and a cell that already has its image just re-hits
+/// `ThumbnailCache`).
+@MainActor
+@Observable
+final class VolumeMountMonitor {
+    static let shared = VolumeMountMonitor()
+
+    private(set) var generation = 0
+
+    private init() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didMountNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { VolumeMountMonitor.shared.generation += 1 }
+        }
     }
 }
