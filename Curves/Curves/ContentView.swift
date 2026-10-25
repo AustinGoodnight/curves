@@ -40,17 +40,22 @@ struct ContentView: View {
 
     @State private var selectedScene: PhotoScene?
     @State private var selectedSession: Session?
-    /// Persists which session was last opened so the sidebar/grid reopen to it — there's no more
-    /// "All Photos" library view to fall back to. Restored once in `.task` below (sessions may not
-    /// be selectable yet at `@State` init time), and updated on every `selectedSession` change.
+    /// A sidebar library collection (All Photos, Picks…) — mutually exclusive with
+    /// `selectedSession`/`selectedScene` (`SidebarView.select` clears the others).
+    @State private var selectedCollection: LibraryCollection?
+    /// Persists which session was last opened so the sidebar/grid reopen to it. Restored once in
+    /// `.task` below (sessions may not be selectable yet at `@State` init time), and updated on
+    /// every `selectedSession` change.
     @AppStorage("lastOpenedSessionID") private var lastOpenedSessionIDString = ""
+    /// Same, for a library collection — takes priority over the session on restore.
+    @AppStorage("lastOpenedCollection") private var lastOpenedCollectionRaw = ""
+    /// Transient success line shown in the sidebar's footer after an import (cleared after a few
+    /// seconds) — successes no longer interrupt with an alert; `importError` still does.
     @State private var importStatus: String?
-    @State private var isShowingSessionPicker = false
-    @State private var pendingImportFiles: [URL] = []
-    /// The folder just scanned by `importFolder()`, carried through to the session picker sheet so
-    /// `onCreate` can bind the new `Session` to it. Only ever shown to the user (and thus only ever
-    /// needed) when no existing session already matches this folder — see `importFolder()`.
-    @State private var pendingImportFolderURL: URL?
+    @State private var importError: String?
+    /// Folders scanned by `importURLs(_:into:)` that no existing session owns, each waiting on a
+    /// name in `SessionPickerSheet`, one after another. The sheet is up while this is non-empty.
+    @State private var pendingImports: [PendingImport] = []
     @State private var newSessionName = ""
 
     @State private var detailStore = DetailStore()
@@ -91,10 +96,12 @@ struct ContentView: View {
             .onChange(of: detailStore.isCullingViewActive) { _, _ in
                 updateSidebarVisibility()
             }
-            .onChange(of: selectedScene) { _, _ in refreshFilteredAssets() }
-            .onChange(of: selectedSession) { _, newValue in
+            // One combined handler, not one per binding: a sidebar click changes up to three of
+            // these at once, and each refresh reads `allAssets` (~250ms, docs/PERFORMANCE.md).
+            .onChange(of: SidebarScope(collection: selectedCollection, sessionID: selectedSession?.id, sceneID: selectedScene?.id)) { _, newValue in
                 refreshFilteredAssets()
-                lastOpenedSessionIDString = newValue?.id.uuidString ?? ""
+                lastOpenedSessionIDString = newValue.sessionID?.uuidString ?? ""
+                lastOpenedCollectionRaw = newValue.collection?.rawValue ?? ""
             }
             .onChange(of: detailStore.ratingFilter) { _, _ in refreshFilteredAssets() }
             .onChange(of: detailStore.flagFilter) { _, _ in refreshFilteredAssets() }
@@ -126,8 +133,10 @@ struct ContentView: View {
             SidebarView(
                 sessions: sessions,
                 scenes: scenes,
+                selectedCollection: $selectedCollection,
                 selectedSession: $selectedSession,
                 selectedScene: $selectedScene,
+                importStatus: importStatus,
                 onNewScene: { session in
                     detailStore.addSelectionToNewScene = false
                     detailStore.newSceneName = ""
@@ -135,14 +144,16 @@ struct ContentView: View {
                     detailStore.isShowingNewSceneAlert = true
                 },
                 onDeleteScene: deleteScene,
-                onImportFolder: importFolder
+                onImport: presentImportPanel,
+                onDropURLs: importURLs,
+                onRescanSession: { session in importURLs([session.resolvedFolderURL()], into: session) }
             )
             .equatable()
         } detail: {
             // See `detailContent`'s doc comment for why the grid/editor/culling-view switch lives
             // in its own computed property rather than inline here.
             detailContent
-                .navigationTitle(detailStore.editingAsset?.fileName ?? selectedScene?.name ?? selectedSession?.name ?? "Curves")
+                .navigationTitle(detailStore.editingAsset?.fileName ?? selectedCollection?.title ?? selectedScene?.name ?? selectedSession?.name ?? "Curves")
                 .toolbar { toolbarContent }
                 .toolbarBackground(uiColors.sidebarBackground, for: .windowToolbar)
                 .toolbarBackground(.visible, for: .windowToolbar)
@@ -158,6 +169,12 @@ struct ContentView: View {
             .hidden()
         }
         .background {
+            Button("Import…") { presentImportPanel(target: nil) }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .disabled(detailStore.editingAsset != nil)
+                .hidden()
+        }
+        .background {
             // Mirrors `GridZoomControl`'s toolbar buttons — only meaningful against the session
             // grid, so disabled while editing or in the culling view (both hide the grid, and
             // `gridColumnCount` would have nothing visible to zoom).
@@ -171,12 +188,12 @@ struct ContentView: View {
             .hidden()
         }
         .alert("Import", isPresented: Binding(
-            get: { importStatus != nil },
-            set: { if !$0 { importStatus = nil } }
-        ), presenting: importStatus) { _ in
-            Button("OK") { importStatus = nil }
-        } message: { status in
-            Text(status)
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        ), presenting: importError) { _ in
+            Button("OK") { importError = nil }
+        } message: { message in
+            Text(message)
         }
         .alert("New Scene", isPresented: $detailStore.isShowingNewSceneAlert) {
             TextField("Scene Name", text: $detailStore.newSceneName)
@@ -189,27 +206,22 @@ struct ContentView: View {
         } message: {
             Text("Enter a name for the new scene.")
         }
-        .sheet(isPresented: $isShowingSessionPicker) {
-            SessionPickerSheet(
-                newSessionName: $newSessionName,
-                onCreate: { name in
-                    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, let folderURL = pendingImportFolderURL else { return }
-                    let session = Session(name: trimmed, folderURL: folderURL)
-                    modelContext.insert(session)
-                    KnownSessionFolders.record(session)
-                    isShowingSessionPicker = false
-                    performImport(files: pendingImportFiles, session: session)
-                    pendingImportFiles = []
-                    pendingImportFolderURL = nil
-                    newSessionName = ""
-                },
-                onCancel: {
-                    isShowingSessionPicker = false
-                    pendingImportFiles = []
-                    pendingImportFolderURL = nil
-                }
-            )
+        .sheet(isPresented: Binding(
+            get: { !pendingImports.isEmpty },
+            set: { if !$0 { pendingImports = [] } }
+        )) {
+            if let pending = pendingImports.first {
+                SessionPickerSheet(
+                    newSessionName: $newSessionName,
+                    folderName: pending.folder.lastPathComponent,
+                    fileCount: pending.files.count,
+                    rawOnly: pending.rawOnly,
+                    note: pending.note,
+                    remainingAfterThis: pendingImports.count - 1,
+                    onCreate: createSessionForPendingImport,
+                    onSkip: advancePendingImports
+                )
+            }
         }
         .sheet(isPresented: $detailStore.isShowingScenePicker) {
             ScenePickerSheet(
@@ -228,7 +240,10 @@ struct ContentView: View {
     }
 
     private func refreshFilteredAssets() {
-        detailStore.refreshFilteredAssets(allAssets: allAssets, selectedScene: selectedScene, selectedSession: selectedSession)
+        detailStore.refreshFilteredAssets(
+            allAssets: allAssets, selectedScene: selectedScene, selectedSession: selectedSession,
+            collection: selectedCollection
+        )
     }
 
     /// The Library/Sessions/Scenes sidebar has nothing to do with editing or reviewing a single
@@ -245,8 +260,10 @@ struct ContentView: View {
     /// nothing's persisted yet) falls back to the most recent session, if any exist. Leaves
     /// `selectedSession` `nil` — showing no session — only when the library truly has none.
     private func restoreLastOpenedSession() {
-        guard selectedSession == nil else { return }
-        if let uuid = UUID(uuidString: lastOpenedSessionIDString),
+        guard selectedSession == nil, selectedCollection == nil else { return }
+        if let collection = LibraryCollection(rawValue: lastOpenedCollectionRaw) {
+            selectedCollection = collection
+        } else if let uuid = UUID(uuidString: lastOpenedSessionIDString),
            let match = sessions.first(where: { $0.id == uuid }) {
             selectedSession = match
         } else {
@@ -650,10 +667,11 @@ struct ContentView: View {
             // than part of the filter/organize group beside it.
             ToolbarItem(placement: .navigation) {
                 Button {
-                    importFolder()
+                    presentImportPanel(target: nil)
                 } label: {
-                    Label("Import Folder", systemImage: "plus")
+                    Label("Import", systemImage: "plus")
                 }
+                .help("Import photos or folders (⇧⌘I)")
             }
             ToolbarItem(placement: .navigation) {
                 toolbarWideSpacer
@@ -672,79 +690,188 @@ struct ContentView: View {
         }
     }
 
-    private func importFolder() {
-        let recursiveOption = RecursiveImportOption()
-        let accessory = NSHostingView(
-            rootView: Toggle("Include Subfolders", isOn: Binding(
-                get: { recursiveOption.recursive },
-                set: { recursiveOption.recursive = $0 }
-            ))
-            .padding(10)
-        )
-        accessory.frame = NSRect(x: 0, y: 0, width: 240, height: 36)
+    /// The import panel — the toolbar's Import button, the sidebar's "Import…" footer, ⇧⌘I, and a
+    /// session's "Import Into…" menu item (`target`, which opens the panel in that session's
+    /// folder). Files and folders can both be picked, several at once; everything then goes
+    /// through `importURLs(_:into:)`, the same path a drop on the sidebar takes.
+    private func presentImportPanel(target: Session?) {
+        let accessory = NSHostingView(rootView: ImportPanelOptions().padding(10))
+        accessory.frame = NSRect(x: 0, y: 0, width: 360, height: 64)
 
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
         panel.prompt = "Import"
         panel.accessoryView = accessory
         panel.isAccessoryViewDisclosed = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let target {
+            panel.directoryURL = target.resolvedFolderURL()
+            panel.message = "Choose photos or folders inside “\(target.name)”’s folder to add to it."
+        }
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        importURLs(panel.urls, into: target)
+    }
 
-        let files = LibraryImporter().scanFolder(at: url, recursive: recursiveOption.recursive)
+    /// Imports any mix of folders and individual files — from the panel, a drop on the sidebar
+    /// (`target == nil`), or a drop on a session row (`target`). Honors the remembered "RAW only"
+    /// and "Include Subfolders" options. Files are grouped by folder (a dropped folder is its own
+    /// group; a loose file groups under its parent), and each group goes to the session that owns
+    /// that folder — `target` first, then any session whose folder contains it. A `Session` maps
+    /// 1:1 to a folder (see its doc comment), so a group no session owns can only become a new
+    /// session; those queue up for `SessionPickerSheet` to name, pre-filled with the folder name.
+    private func importURLs(_ urls: [URL], into target: Session?) {
+        let defaults = UserDefaults.standard
+        let rawOnly = defaults.bool(forKey: AppSettingsKey.importRawOnly)
+        let recursive = defaults.object(forKey: AppSettingsKey.importIncludeSubfolders) as? Bool ?? true
+        let importer = LibraryImporter()
 
-        // A `Session` maps 1:1 to a folder (see `Session`'s doc comment) — if this exact folder
-        // already has one, importing into it (e.g. re-running import after adding more files to the
-        // card) resumes silently rather than asking the user to pick from a list that, by
-        // construction, can never contain a valid *different* choice for this folder.
-        if let existing = sessions.first(where: { $0.resolvedFolderURL().path == url.path }) {
-            performImport(files: files, session: existing)
+        var groups: [(folder: URL, files: [URL])] = []
+        func add(_ files: [URL], folder: URL) {
+            let folder = folder.standardizedFileURL
+            if let index = groups.firstIndex(where: { $0.folder.path == folder.path }) {
+                groups[index].files += files
+            } else {
+                groups.append((folder, files))
+            }
+        }
+        for url in urls {
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDirectory {
+                add(importer.scanFolder(at: url, recursive: recursive, rawOnly: rawOnly), folder: url)
+            } else if LibraryImporter.accepts(url, rawOnly: rawOnly) {
+                add([url], folder: url.deletingLastPathComponent())
+            }
+        }
+        groups.removeAll { $0.files.isEmpty }
+        guard !groups.isEmpty else {
+            importError = rawOnly
+                ? "No RAW files found. (“RAW only” is on — JPEG, HEIC and other formats were skipped.)"
+                : "No photos found."
             return
         }
 
-        pendingImportFiles = files
-        pendingImportFolderURL = url
-        newSessionName = ""
-        isShowingSessionPicker = true
-    }
-
-    private func performImport(files: [URL], session: Session) {
-        let importer = LibraryImporter()
+        var importedCount = 0
+        var lastSession: Session?
+        var needsSession: [PendingImport] = []
         do {
-            let imported = try importer.importFiles(files, into: modelContext, session: session)
-            // Per newly-imported photo: if a `.curve` sidecar already sits beside the file (e.g.
-            // re-importing a folder that has sidecars from a previous run of this app, or from
-            // another machine), real edit history wins — adopt it. Otherwise this is a genuinely
-            // new file: apply the "Default Stage" preset, if any (see
-            // `StageFieldSnapshot.applyDefaultIfAvailable(to:context:)`, not done inside
-            // `LibraryImporter` itself since that lives in the PhotoCatalog package, which has no
-            // visibility into `Preset`/`StageFieldSnapshot`), then write a fresh baseline sidecar so
-            // this photo has one from the moment it enters the library.
-            //
-            // Only the asset's own base params + single stage are adopted here — recreating custom
-            // stages/version history needs to insert new `Stage`/`AssetVersion` rows into
-            // `modelContext`, which is a full library rebuild's job (see the sidecar-persistence
-            // plan's read/rebuild phase), not a normal re-import's.
-            for asset in imported {
-                if let data = try? Data(contentsOf: asset.sidecarURL()),
-                   let sidecar = try? JSONDecoder().decode(CurveSidecar.self, from: data) {
-                    sidecar.baseFields.apply(to: asset)
-                    asset.ratingRaw = sidecar.rating
-                    asset.flagRaw = sidecar.flagRaw
-                    asset.colorLabelRaw = sidecar.colorLabelRaw
-                    sidecar.singleStage.apply(to: asset.singleStage)
+            for group in groups {
+                if let session = owningSession(for: group.folder, preferring: target) {
+                    importedCount += try performImport(files: group.files, session: session)
+                    lastSession = session
                 } else {
-                    StageFieldSnapshot.applyDefaultIfAvailable(to: asset, context: modelContext)
-                    persistSidecars(for: asset)
+                    let note = target.map { "These aren’t inside “\($0.name)”’s folder, so they’ll become a new session." }
+                    needsSession.append(PendingImport(folder: group.folder, files: group.files, rawOnly: rawOnly, note: note))
                 }
             }
-            let count = imported.count
-            importStatus = "Imported \(count) new file\(count == 1 ? "" : "s") (\(files.count) file\(files.count == 1 ? "" : "s") found)."
-            refreshFilteredAssets()
         } catch {
-            importStatus = "Import failed: \(error.localizedDescription)"
+            importError = "Import failed: \(error.localizedDescription)"
         }
+
+        if let lastSession {
+            showImportStatus(count: importedCount, sessionName: lastSession.name, rawOnly: rawOnly)
+            show(lastSession)
+        }
+        if !needsSession.isEmpty {
+            newSessionName = needsSession[0].folder.lastPathComponent
+            pendingImports = needsSession
+        }
+    }
+
+    /// `target` when it owns `folder`, else the session whose folder is the deepest ancestor of
+    /// (or equal to) `folder` — so importing a subfolder of an existing session's card adds to that
+    /// session instead of duplicating its photos into a new one.
+    private func owningSession(for folder: URL, preferring target: Session?) -> Session? {
+        let path = folder.standardizedFileURL.path
+        func root(_ session: Session) -> String { session.resolvedFolderURL().standardizedFileURL.path }
+        func owns(_ session: Session) -> Bool {
+            let root = root(session)
+            return path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        }
+        if let target, owns(target) { return target }
+        return sessions.filter(owns).max { root($0).count < root($1).count }
+    }
+
+    private func createSessionForPendingImport(named name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let pending = pendingImports.first else { return }
+        let session = Session(name: trimmed, folderURL: pending.folder)
+        modelContext.insert(session)
+        KnownSessionFolders.record(session)
+        do {
+            let count = try performImport(files: pending.files, session: session)
+            showImportStatus(count: count, sessionName: session.name, rawOnly: pending.rawOnly)
+        } catch {
+            importError = "Import failed: \(error.localizedDescription)"
+        }
+        advancePendingImports()
+        if pendingImports.isEmpty {
+            show(session)
+        }
+    }
+
+    private func advancePendingImports() {
+        guard !pendingImports.isEmpty else { return }
+        pendingImports.removeFirst()
+        newSessionName = pendingImports.first?.folder.lastPathComponent ?? ""
+    }
+
+    /// Selects `session` in the sidebar so the user lands on what they just imported. When it's
+    /// already selected the scope `onChange` won't fire, so this refilters directly instead.
+    private func show(_ session: Session) {
+        if selectedCollection == nil, selectedScene == nil, selectedSession?.id == session.id {
+            refreshFilteredAssets()
+        } else {
+            selectedCollection = nil
+            selectedScene = nil
+            selectedSession = session
+        }
+    }
+
+    private func showImportStatus(count: Int, sessionName: String, rawOnly: Bool) {
+        let photos = "\(count) new photo\(count == 1 ? "" : "s")"
+        let message = count == 0
+            ? "Nothing new in “\(sessionName)”"
+            : "Imported \(photos) into “\(sessionName)”\(rawOnly ? " (RAW only)" : "")"
+        importStatus = message
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            if importStatus == message { importStatus = nil }
+        }
+    }
+
+    /// Registers `files` in `session` and returns how many were new. Doesn't refilter or select
+    /// anything — `importURLs` may import several groups in one go and does that once at the end.
+    private func performImport(files: [URL], session: Session) throws -> Int {
+        let importer = LibraryImporter()
+        let imported = try importer.importFiles(files, into: modelContext, session: session)
+        // Per newly-imported photo: if a `.curve` sidecar already sits beside the file (e.g.
+        // re-importing a folder that has sidecars from a previous run of this app, or from
+        // another machine), real edit history wins — adopt it. Otherwise this is a genuinely
+        // new file: apply the "Default Stage" preset, if any (see
+        // `StageFieldSnapshot.applyDefaultIfAvailable(to:context:)`, not done inside
+        // `LibraryImporter` itself since that lives in the PhotoCatalog package, which has no
+        // visibility into `Preset`/`StageFieldSnapshot`), then write a fresh baseline sidecar so
+        // this photo has one from the moment it enters the library.
+        //
+        // Only the asset's own base params + single stage are adopted here — recreating custom
+        // stages/version history needs to insert new `Stage`/`AssetVersion` rows into
+        // `modelContext`, which is a full library rebuild's job (see the sidecar-persistence
+        // plan's read/rebuild phase), not a normal re-import's.
+        for asset in imported {
+            if let data = try? Data(contentsOf: asset.sidecarURL()),
+               let sidecar = try? JSONDecoder().decode(CurveSidecar.self, from: data) {
+                sidecar.baseFields.apply(to: asset)
+                asset.ratingRaw = sidecar.rating
+                asset.flagRaw = sidecar.flagRaw
+                asset.colorLabelRaw = sidecar.colorLabelRaw
+                sidecar.singleStage.apply(to: asset.singleStage)
+            } else {
+                StageFieldSnapshot.applyDefaultIfAvailable(to: asset, context: modelContext)
+                persistSidecars(for: asset)
+            }
+        }
+        return imported.count
     }
 
     private func groupSelectedIntoStack() {
@@ -891,6 +1018,7 @@ struct ContentView: View {
         persistSidecar(for: scene, session: session)
         detailStore.newSceneName = ""
         detailStore.newSceneSession = nil
+        selectedCollection = nil
         selectedScene = scene
         selectedSession = session
         detailStore.refreshTrigger += 1
@@ -951,8 +1079,34 @@ struct ContentView: View {
     }
 }
 
-private final class RecursiveImportOption {
-    var recursive = true
+/// One folder's worth of scanned files waiting on `SessionPickerSheet` for a new session name.
+private struct PendingImport {
+    let folder: URL
+    let files: [URL]
+    let rawOnly: Bool
+    /// Why these didn't land in the session they were dropped on, if they were.
+    let note: String?
+}
+
+/// `ContentView.onChange`'s combined key for the sidebar selection — see that handler.
+private struct SidebarScope: Equatable {
+    let collection: LibraryCollection?
+    let sessionID: UUID?
+    let sceneID: UUID?
+}
+
+/// The import panel's accessory: both options are remembered across imports, and drag-and-drop
+/// imports (no panel) use whatever was last set here or in the sidebar footer.
+private struct ImportPanelOptions: View {
+    @AppStorage(AppSettingsKey.importIncludeSubfolders) private var includeSubfolders = true
+    @AppStorage(AppSettingsKey.importRawOnly) private var rawOnly = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Include subfolders", isOn: $includeSubfolders)
+            Toggle("RAW files only (skip JPEG, HEIC, TIFF, PNG)", isOn: $rawOnly)
+        }
+    }
 }
 
 /// Sets the `NSWindow`'s own `backgroundColor` directly, rather than relying solely on

@@ -1,38 +1,67 @@
 import SwiftUI
 import PhotoCatalog
 
-/// Shown after picking a folder to import, only when that folder isn't already bound to an
-/// existing `Session` — `ContentView.importFolder()` resumes silently into an already-bound
-/// session instead of showing this sheet. Since a `Session` maps 1:1 to a folder (see its doc
-/// comment), there's never a valid *existing* session to offer for a folder that reaches this
-/// sheet at all — naming a new one is the only choice.
+/// Shown during an import for each scanned folder that no existing `Session` owns —
+/// `ContentView.importURLs(_:into:)` imports straight into an owning session instead of showing
+/// this. Since a `Session` maps 1:1 to a folder (see its doc comment), naming a new one is the only
+/// choice here. The name comes pre-filled with the folder's name, so Return accepts it; when
+/// several folders were imported at once they're named one after another.
 struct SessionPickerSheet: View {
     @Binding var newSessionName: String
+    let folderName: String
+    let fileCount: Int
+    let rawOnly: Bool
+    let note: String?
+    let remainingAfterThis: Int
     var onCreate: (String) -> Void
-    var onCancel: () -> Void
+    var onSkip: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Import Into Session")
+            Text("New Session")
                 .font(.headline)
-            Text("Name a new session for these photos.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            HStack {
-                TextField("New Session Name", text: $newSessionName)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { onCreate(newSessionName) }
-                Button("Create") { onCreate(newSessionName) }
-                    .disabled(newSessionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            VStack(alignment: .leading, spacing: 4) {
+                Label(folderName, systemImage: "folder")
+                    .font(.subheadline.weight(.semibold))
+                Text("\(fileCount) \(rawOnly ? "RAW file" : "photo")\(fileCount == 1 ? "" : "s") to import\(rawOnly ? " — JPEG and other formats skipped" : "")")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if let note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
+            TextField("Session Name", text: $newSessionName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(create)
+
             HStack {
+                if remainingAfterThis > 0 {
+                    Text("\(remainingAfterThis) more folder\(remainingAfterThis == 1 ? "" : "s") after this")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
-                Button("Cancel", role: .cancel, action: onCancel)
+                Button(remainingAfterThis > 0 ? "Skip" : "Cancel", role: .cancel, action: onSkip)
+                    .keyboardShortcut(.cancelAction)
+                Button("Import", action: create)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(trimmedName.isEmpty)
             }
         }
         .padding(20)
-        .frame(width: 360)
+        .frame(width: 380)
+    }
+
+    private var trimmedName: String {
+        newSessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func create() {
+        guard !trimmedName.isEmpty else { return }
+        onCreate(newSessionName)
     }
 }

@@ -32,4 +32,45 @@ enum AppSettingsKey {
     static let hueGraphStyle = "hueGraphStyle"
     /// `HueGraphBackground` for Color Zones' graph — same comparison, picked from the same menu.
     static let hueGraphBackground = "hueGraphBackground"
+    /// `SidebarStyle` for the library sidebar — picked from Developer Mode while the candidate
+    /// layouts are being compared on a real library.
+    static let sidebarStyle = "sidebarStyle"
+    /// Import skips everything that isn't in `RawFileType.extensions` (JPEG, HEIC, TIFF, PNG…).
+    /// Remembered across imports, and honored by drag-and-drop imports too (which show no panel).
+    static let importRawOnly = "importRawOnly"
+    /// Import recurses into subfolders. Defaults to on (read with `?? true`, since an unset
+    /// `bool(forKey:)` is `false`).
+    static let importIncludeSubfolders = "importIncludeSubfolders"
+}
+
+/// Candidate layouts for the library sidebar (`SidebarView`), switchable at runtime from Developer
+/// Mode — see `SidebarVariants.swift` for each one.
+enum SidebarStyle: String, CaseIterable, Identifiable {
+    case photos
+    case tree
+    case tiles
+    case timeline
+    case compact
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .photos: return "Photos"
+        case .tree: return "Tree"
+        case .tiles: return "Tiles"
+        case .timeline: return "Timeline"
+        case .compact: return "Compact"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .photos: return "Native macOS sidebar, closest to Apple Photos"
+        case .tree: return "Custom-drawn rows with tree lines for scenes"
+        case .tiles: return "Library as tiles, sessions with dates"
+        case .timeline: return "Sessions grouped by year and month"
+        case .compact: return "Dense rows with a search field"
+        }
+    }
 }

@@ -5,7 +5,9 @@ import SwiftData
 public final class LibraryImporter {
     public init() {}
 
-    public func scanFolder(at url: URL, recursive: Bool = true) -> [URL] {
+    /// `rawOnly` keeps only `RawFileType.extensions` (skipping JPEG/HEIC/TIFF/PNG etc.) — for
+    /// cards shot RAW+JPEG where the JPEGs would otherwise double every frame in the session.
+    public func scanFolder(at url: URL, recursive: Bool = true, rawOnly: Bool = false) -> [URL] {
         let fm = FileManager.default
         var results: [URL] = []
         let options: FileManager.DirectoryEnumerationOptions = recursive
@@ -18,10 +20,16 @@ public final class LibraryImporter {
             options: options
         ) else { return [] }
 
-        for case let fileURL as URL in enumerator where RawFileType.isSupportedImage(fileURL) {
+        for case let fileURL as URL in enumerator where Self.accepts(fileURL, rawOnly: rawOnly) {
             results.append(fileURL)
         }
         return results
+    }
+
+    /// The per-file filter `scanFolder` applies — public so individually dropped files go through
+    /// the same rule as a scanned folder.
+    public static func accepts(_ url: URL, rawOnly: Bool) -> Bool {
+        rawOnly ? RawFileType.isRaw(url) : RawFileType.isSupportedImage(url)
     }
 
     /// Skips files already present *in this session* (matched by absolute path) and returns the

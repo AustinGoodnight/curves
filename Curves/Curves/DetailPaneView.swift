@@ -133,15 +133,28 @@ final class DetailStore {
 
     /// Cached, not computed. Callable from `ContentView`'s own mutation functions, since those
     /// mutate `allAssets` in ways that can change the answer.
-    func refreshFilteredAssets(allAssets: [PhotoAsset], selectedScene: PhotoScene?, selectedSession: Session?) {
+    func refreshFilteredAssets(allAssets: [PhotoAsset], selectedScene: PhotoScene?, selectedSession: Session?, collection: LibraryCollection? = nil) {
         var result = allAssets
-        if let selectedScene {
+        if let collection {
+            switch collection {
+            case .allPhotos:
+                break
+            case .recentlyImported:
+                if let newest = result.lazy.map(\.importDate).max() {
+                    let cutoff = newest.addingTimeInterval(-LibraryCollection.recentImportWindow)
+                    result = result.filter { $0.importDate >= cutoff }
+                }
+            case .picks, .rejected:
+                result = result.filter { passesCollectionFlag($0, collection) }
+            }
+        } else if let selectedScene {
             result = result.filter { $0.scene?.id == selectedScene.id }
         } else if let selectedSession {
             result = result.filter { $0.session?.id == selectedSession.id }
         }
-        filterScopeSceneID = selectedScene?.id
-        filterScopeSessionID = selectedScene == nil ? selectedSession?.id : nil
+        filterCollection = collection
+        filterScopeSceneID = collection == nil ? selectedScene?.id : nil
+        filterScopeSessionID = collection == nil && selectedScene == nil ? selectedSession?.id : nil
         result = result.filter { passesActiveFilters($0) }
         result.sort(by: sortsBefore)
         filteredAssets = result
@@ -157,8 +170,11 @@ final class DetailStore {
     /// rating key in the grid taking ~500ms. With no rating/flag filter and no rating sort, nothing
     /// about the list changes at all, so it's a no-op — the cells pick up the new value on their own.
     func refilterAfterRatingOrFlagChange() {
-        guard ratingFilter > 0 || flagFilter != nil || sortOption == .ratingDesc else { return }
-        filteredAssets = filteredAssets.filter { passesActiveFilters($0) }.sorted(by: sortsBefore)
+        let isFlagCollection = filterCollection == .picks || filterCollection == .rejected
+        guard ratingFilter > 0 || flagFilter != nil || sortOption == .ratingDesc || isFlagCollection else { return }
+        filteredAssets = filteredAssets
+            .filter { passesActiveFilters($0) && passesCollectionFlag($0, filterCollection) }
+            .sorted(by: sortsBefore)
         rebuildDisplayItems()
         rebuildFilmstripItems()
     }
@@ -180,6 +196,19 @@ final class DetailStore {
     }
 
     var filteredAssets: [PhotoAsset] = []
+
+    /// The sidebar's library collection `filteredAssets` was last built for, if any — kept so a
+    /// flag change inside Picks/Rejected can drop the photo without re-reading the library.
+    private var filterCollection: LibraryCollection?
+
+    /// Picks/Rejected are flag filters; every other collection (or none) passes everything.
+    private func passesCollectionFlag(_ asset: PhotoAsset, _ collection: LibraryCollection?) -> Bool {
+        switch collection {
+        case .picks: return asset.flag == .pick
+        case .rejected: return asset.flag == .reject
+        default: return true
+        }
+    }
 
     /// The sidebar scope `filteredAssets` was last built for — at most one is non-nil (a scene
     /// selection takes priority, same as in `refreshFilteredAssets`). Lets `rebuildFilmstripItems`

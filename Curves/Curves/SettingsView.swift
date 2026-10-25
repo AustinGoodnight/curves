@@ -10,13 +10,14 @@ import SwiftUI
 /// adding a `Pane` case and a `@ViewBuilder` for it, not by stacking more rows into an existing one.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case editor, luts, presets, appearance, developer
+        case editor, importing, luts, presets, appearance, developer
 
         var id: Self { self }
 
         var title: String {
             switch self {
             case .editor: return "Editor"
+            case .importing: return "Import"
             case .luts: return "LUTs"
             case .presets: return "Presets"
             case .appearance: return "Appearance"
@@ -27,6 +28,7 @@ struct SettingsView: View {
         var systemImage: String {
             switch self {
             case .editor: return "slider.horizontal.3"
+            case .importing: return "square.and.arrow.down"
             case .luts: return "camera.filters"
             case .presets: return "square.stack"
             case .appearance: return "paintpalette"
@@ -37,6 +39,9 @@ struct SettingsView: View {
 
     @AppStorage(AppSettingsKey.whiteBalanceControlStyle) private var whiteBalanceStyle: WhiteBalanceControlStyle = .classic
     @AppStorage(AppSettingsKey.developerMode) private var developerMode = false
+    @AppStorage(AppSettingsKey.sidebarStyle) private var sidebarStyle: SidebarStyle = .photos
+    @AppStorage(AppSettingsKey.importRawOnly) private var importRawOnly = false
+    @AppStorage(AppSettingsKey.importIncludeSubfolders) private var importIncludeSubfolders = true
     @Environment(ColorSchemeStore.self) private var uiColors
     @Environment(LUTLibrary.self) private var lutLibrary
     @Environment(\.openWindow) private var openWindow
@@ -132,6 +137,7 @@ struct SettingsView: View {
                 .font(.scoutieSans("ScoutieSans-SemiBold", size: 20, relativeTo: .title2))
             switch pane {
             case .editor: editorPane
+            case .importing: importPane
             case .luts: lutPane
             case .presets: presetsPane
             case .appearance: appearancePane
@@ -217,7 +223,36 @@ struct SettingsView: View {
         }
     }
 
+    private var importPane: some View {
+        section("Import") {
+            Toggle("RAW files only", isOn: $importRawOnly)
+            Text("Skips JPEG, HEIC, TIFF, PNG and anything else that isn’t a camera RAW file. Applies to the import panel and to photos dropped on the sidebar.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Include subfolders", isOn: $importIncludeSubfolders)
+        }
+    }
+
     private var developerPane: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            developerModeSection
+            section("Sidebar Style") {
+                Picker("Sidebar Style", selection: $sidebarStyle) {
+                    ForEach(SidebarStyle.allCases) { style in
+                        Text("\(style.label) — \(style.summary)").tag(style)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                Text("Also switchable from the bottom of the sidebar while Developer Mode is on.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var developerModeSection: some View {
         section("Developer Mode") {
             Toggle("Developer Mode", isOn: $developerMode)
             Text("Shows in-progress design comparisons in the editor (like the Tone Mapper Styles panel) and unlocks the Component Gallery — every custom control in the app on one page, for future design work.")

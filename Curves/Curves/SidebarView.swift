@@ -1,211 +1,380 @@
 import SwiftUI
+import AppKit
 import PhotoCatalog
 
+/// The library-wide views at the top of the sidebar (Apple Photos' "Library / Recently Saved"
+/// equivalents). Selecting one clears the session/scene selection — the grid shows the whole
+/// library through this filter instead (see `DetailStore.refreshFilteredAssets`).
+enum LibraryCollection: String, CaseIterable, Identifiable {
+    case allPhotos
+    case recentlyImported
+    case picks
+    case rejected
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .allPhotos: return "All Photos"
+        case .recentlyImported: return "Recently Imported"
+        case .picks: return "Picks"
+        case .rejected: return "Rejected"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .allPhotos: return "photo.on.rectangle"
+        case .recentlyImported: return "square.and.arrow.down.on.square"
+        case .picks: return "flag"
+        case .rejected: return "xmark.bin"
+        }
+    }
+
+    /// How far back from the newest `importDate` "Recently Imported" reaches — wide enough to
+    /// cover one long import (each asset stamps its own `importDate` as it's registered), narrow
+    /// enough that it means "the last card", not "the last month".
+    static let recentImportWindow: TimeInterval = 24 * 60 * 60
+}
+
+/// What the sidebar has selected. Kept as plain IDs so the variants can use it as a `List`
+/// selection tag; `SidebarView` maps it back onto `ContentView`'s three bindings.
+enum SidebarSelection: Hashable {
+    case collection(LibraryCollection)
+    case session(UUID)
+    case scene(UUID)
+}
+
+/// Everything a sidebar variant needs, built once per `SidebarView.body` pass. Scenes are
+/// pre-grouped here so no variant re-filters the full scene list per session row.
+struct SidebarContext {
+    let sessions: [Session]
+    let scenesBySession: [UUID: [PhotoScene]]
+    let selection: SidebarSelection?
+    let select: (SidebarSelection) -> Void
+    let onNewScene: (Session) -> Void
+    let onDeleteScene: (PhotoScene) -> Void
+    /// Opens the import panel; a session argument starts it in that session's folder.
+    let onImport: (Session?) -> Void
+    /// Dropped files/folders, with the session row they landed on (if any).
+    let onDropURLs: ([URL], Session?) -> Void
+    let onRescanSession: (Session) -> Void
+
+    func scenes(in session: Session) -> [PhotoScene] {
+        scenesBySession[session.id] ?? []
+    }
+
+    func isSelected(_ item: SidebarSelection) -> Bool {
+        selection == item
+    }
+}
+
+/// The library sidebar. The actual layout is one of the `SidebarStyle` variants in
+/// `SidebarVariants.swift`, picked in Developer Mode; this wrapper owns what they all share — the
+/// selection mapping, the import footer, and dropping files anywhere on the sidebar to import them.
+///
+/// Stays `Equatable` (with `.equatable()` at the call site): `ContentView.body` reruns on every
+/// editor slider tick, and its inputs here (`sessions`/`scenes` compare by persistent identity)
+/// are what let SwiftUI skip this body then — see docs/PERFORMANCE.md.
 struct SidebarView: View, Equatable {
     let sessions: [Session]
     let scenes: [PhotoScene]
+    @Binding var selectedCollection: LibraryCollection?
     @Binding var selectedSession: Session?
     @Binding var selectedScene: PhotoScene?
+    /// Transient "Imported 40 new photos…" line shown in the footer after an import.
+    let importStatus: String?
     var onNewScene: (Session) -> Void
     var onDeleteScene: (PhotoScene) -> Void
-    var onImportFolder: () -> Void
+    var onImport: (Session?) -> Void
+    var onDropURLs: ([URL], Session?) -> Void
+    var onRescanSession: (Session) -> Void
     @Environment(ColorSchemeStore.self) private var uiColors
-    /// Which sessions are collapsed (scenes hidden) — absent means expanded, so a freshly-imported
-    /// session starts open without needing an explicit entry here. Plain view-local `@State`, not
-    /// `DetailStore`: nothing outside this view needs to know or react to it.
-    @State private var collapsedSessionIDs: Set<UUID> = []
+    @AppStorage(AppSettingsKey.sidebarStyle) private var style: SidebarStyle = .photos
+    @AppStorage(AppSettingsKey.developerMode) private var developerMode = false
+    @AppStorage(AppSettingsKey.importRawOnly) private var rawOnly = false
+    @State private var isDropTargeted = false
 
     static func == (lhs: SidebarView, rhs: SidebarView) -> Bool {
         lhs.sessions == rhs.sessions && lhs.scenes == rhs.scenes
+            && lhs.selectedCollection == rhs.selectedCollection
             && lhs.selectedSession == rhs.selectedSession && lhs.selectedScene == rhs.selectedScene
+            && lhs.importStatus == rhs.importStatus
     }
 
     var body: some View {
-        List {
-            // A plain top-level row, not a `Section` header wrapping every session — macOS's
-            // `.sidebar` List style only gives a real, independently-clickable disclosure triangle
-            // to *top-level* `Section(isExpanded:)`s, one level deep. Nesting every session's own
-            // collapsible `Section` inside one more outer "Sessions" `Section` (the first version of
-            // this) demoted each session's triangle to a non-interactive stub — confirmed via
-            // accessibility inspection (`AXDisclosing` only toggled correctly on the outermost
-            // Section). Keeping sessions as the List's own top-level Sections, with this label as an
-            // ordinary sibling row above them, is what keeps their triangles real.
-            sessionsHeader
-                .listRowSeparator(.hidden)
-            ForEach(sessions) { session in
-                sessionSection(session)
-            }
-        }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
-        .background(uiColors.sidebarBackground)
-        .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 300)
-    }
-
-    /// A plain group label ("SESSIONS"), not a session's own name — distinguishes "this is the
-    /// list of sessions" from "this session is currently selected" (the latter is `sessionHeader`'s
-    /// job, one level down). Small-caps/secondary, same convention as every other macOS sidebar's
-    /// top-level group label (Finder's "Favorites", Mail's "Mailboxes"). The import button rides
-    /// beside it rather than down with the per-session "New Scene…" rows — importing adds a whole
-    /// new session/folder, so it belongs at the same level as the group label, not nested under
-    /// any one session. Pulled out of `body` (along with `sessionSection` below) because the
-    /// combined expression was too much for the type-checker to solve in one pass — same "extra
-    /// argument in call"/timeout ceiling `ContentView.toolbarContent`'s own doc comment describes.
-    private var sessionsHeader: some View {
-        HStack(spacing: 0) {
-            Text("Sessions")
-            Spacer(minLength: 8)
-            Button(action: onImportFolder) {
-                Label("Import", systemImage: "plus")
-                    .font(.caption.weight(.semibold))
-                    .fixedSize()
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Import a folder of photos")
-        }
-        // The header's own row insets otherwise clip "Import" flush against the sidebar's
-        // trailing edge — every other row gets this breathing room from the List for free, but a
-        // `Section` header opts out of it since it's meant to run edge-to-edge.
-        .padding(.trailing, 10)
-    }
-
-    /// One session's collapsible group of scenes. Deliberately *not* a `Section` at all — any
-    /// `Section` header inside a `.sidebar`-style `List` gets macOS's own native disclosure
-    /// triangle drawn automatically (hover-revealed, at the row's trailing edge), regardless of
-    /// whether `isExpanded:` is used. That's decorative chrome baked into `Section` itself in this
-    /// list style, not something wired to our state — it sat right alongside our hand-drawn leading
-    /// chevron in `sessionHeader`, showing two chevrons per session. Plain rows (`sessionHeader`
-    /// followed by an `if`-gated `ForEach`) carry no such chrome, so our chevron is the only one
-    /// that exists.
-    @ViewBuilder
-    private func sessionSection(_ session: Session) -> some View {
-        let isSessionSelected = selectedScene == nil && selectedSession?.id == session.id
-        let scenesInSession = scenesFor(session)
-        let isExpanded = !collapsedSessionIDs.contains(session.id)
-        sessionHeader(session, isSelected: isSessionSelected, isExpanded: isExpanded)
-        if isExpanded {
-            ForEach(Array(scenesInSession.enumerated()), id: \.element.id) { index, scene in
-                sceneRow(scene, isLast: index == scenesInSession.count - 1, isSelected: selectedScene?.id == scene.id) {
-                    selectedSession = session
-                    selectedScene = scene
+        variant
+            .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+            .background(uiColors.sidebarBackground)
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !urls.isEmpty else { return false }
+                onDropURLs(urls, nil)
+                return true
+            } isTargeted: { isDropTargeted = $0 }
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(uiColors.accentColor, lineWidth: 2)
+                        .padding(4)
+                        .allowsHitTesting(false)
                 }
-                .contextMenu {
-                    Button("Delete Scene", role: .destructive) {
-                        onDeleteScene(scene)
+            }
+            .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 320)
+    }
+
+    @ViewBuilder
+    private var variant: some View {
+        let context = makeContext()
+        switch style {
+        case .photos: PhotosStyleSidebar(context: context)
+        case .tree: TreeStyleSidebar(context: context)
+        case .tiles: TilesStyleSidebar(context: context)
+        case .timeline: TimelineStyleSidebar(context: context)
+        case .compact: CompactStyleSidebar(context: context)
+        }
+    }
+
+    private func makeContext() -> SidebarContext {
+        var grouped: [UUID: [PhotoScene]] = [:]
+        for scene in scenes {
+            guard let id = scene.session?.id else { continue }
+            grouped[id, default: []].append(scene)
+        }
+        return SidebarContext(
+            sessions: sessions,
+            scenesBySession: grouped,
+            selection: currentSelection,
+            select: select,
+            onNewScene: onNewScene,
+            onDeleteScene: onDeleteScene,
+            onImport: onImport,
+            onDropURLs: onDropURLs,
+            onRescanSession: onRescanSession
+        )
+    }
+
+    private var currentSelection: SidebarSelection? {
+        if let selectedCollection { return .collection(selectedCollection) }
+        if let selectedScene { return .scene(selectedScene.id) }
+        if let selectedSession { return .session(selectedSession.id) }
+        return nil
+    }
+
+    /// All three bindings change in this one action, so `ContentView`'s single combined
+    /// `onChange` (see `SidebarScope`) refilters the library once, not once per binding.
+    private func select(_ item: SidebarSelection) {
+        switch item {
+        case .collection(let collection):
+            selectedScene = nil
+            selectedSession = nil
+            selectedCollection = collection
+        case .session(let id):
+            guard let session = sessions.first(where: { $0.id == id }) else { return }
+            selectedCollection = nil
+            selectedScene = nil
+            selectedSession = session
+        case .scene(let id):
+            guard let scene = scenes.first(where: { $0.id == id }) else { return }
+            selectedCollection = nil
+            selectedSession = scene.session
+            selectedScene = scene
+        }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let importStatus {
+                Label(importStatus, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .transition(.opacity)
+            }
+            if developerMode {
+                SidebarStylePicker()
+            }
+            HStack(spacing: 6) {
+                Button {
+                    onImport(nil)
+                } label: {
+                    Label("Import…", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .help("Import photos or folders (⇧⌘I) — or drop them on the sidebar")
+                Spacer(minLength: 4)
+                Toggle(isOn: $rawOnly) {
+                    Text("RAW only")
+                        .font(.caption2.weight(.semibold))
+                }
+                .toggleStyle(.button)
+                .buttonStyle(.plain)
+                .foregroundStyle(rawOnly ? uiColors.accentColor : Color.secondary)
+                .help(rawOnly ? "Imports skip JPEG, HEIC and other non-RAW files" : "Imports include JPEG, HEIC and other non-RAW files")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(uiColors.sidebarBackground)
+        .animation(.easeInOut(duration: 0.2), value: importStatus)
+    }
+}
+
+/// Developer Mode's switcher between sidebar layouts — dashed outline like the editor's
+/// `devComparisonPanel`, so it reads as "not part of the real UI".
+private struct SidebarStylePicker: View {
+    @AppStorage(AppSettingsKey.sidebarStyle) private var style: SidebarStyle = .photos
+
+    var body: some View {
+        Menu {
+            ForEach(SidebarStyle.allCases) { option in
+                Button {
+                    style = option
+                } label: {
+                    if option == style {
+                        Label("\(option.label) — \(option.summary)", systemImage: "checkmark")
+                    } else {
+                        Text("\(option.label) — \(option.summary)")
                     }
                 }
             }
-            Button {
-                onNewScene(session)
-            } label: {
-                Label("New Scene…", systemImage: "plus.circle")
+        } label: {
+            Text("Sidebar: \(style.label)")
+                .font(.caption.weight(.semibold))
+        }
+        .menuStyle(.borderlessButton)
+        .controlSize(.small)
+        .tint(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .foregroundStyle(Color.white.opacity(0.2))
+        )
+        .help("Developer Mode: compare sidebar layouts")
+    }
+}
+
+// MARK: - Shared row pieces
+
+/// Context menu for a session row, identical across variants.
+struct SessionContextMenu: View {
+    let session: Session
+    let context: SidebarContext
+
+    var body: some View {
+        Button("New Scene…") { context.onNewScene(session) }
+        Divider()
+        Button("Import Into “\(session.name)”…") { context.onImport(session) }
+        Button("Check Folder for New Photos") { context.onRescanSession(session) }
+        Button("Show in Finder") {
+            NSWorkspace.shared.activateFileViewerSelecting([session.resolvedFolderURL()])
+        }
+    }
+}
+
+/// Makes a session row a drop target — files dropped on it import into that session when they
+/// live inside its folder (see `ContentView.importURLs(_:into:)`). Highlights while hovered.
+struct SessionDropTarget: ViewModifier {
+    let session: Session
+    let context: SidebarContext
+    @Environment(ColorSchemeStore.self) private var uiColors
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !urls.isEmpty else { return false }
+                context.onDropURLs(urls, session)
+                return true
+            } isTargeted: { isTargeted = $0 }
+            .overlay {
+                if isTargeted {
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(uiColors.accentColor, lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 2)
-        }
     }
+}
 
-    private func toggleCollapsed(_ session: Session) {
-        if collapsedSessionIDs.contains(session.id) {
-            collapsedSessionIDs.remove(session.id)
-        } else {
-            collapsedSessionIDs.insert(session.id)
-        }
+extension View {
+    func sessionDropTarget(_ session: Session, context: SidebarContext) -> some View {
+        modifier(SessionDropTarget(session: session, context: context))
     }
+}
 
-    /// A session's own row/header — distinct from the plain "Sessions" group label above it. The
-    /// selected state used to be a full-bleed, edge-to-edge `accentColor.opacity(0.2)` rectangle,
-    /// which read as a muddy smear rather than a selection indicator once `accentColor` was a
-    /// user-customized non-neutral hue (this app lets it be any color, not just macOS blue) —
-    /// same complaint the grid's selection stroke had before it moved to a fixed white
-    /// (`PhotoThumbnailCell`). This is a rounded, inset pill in a neutral white tint instead: it
-    /// reads as "selected" regardless of what `accentColor` happens to be, and doesn't touch the
-    /// row's edges the way `.listRowBackground` (a plain rectangle) would.
-    private func sessionHeader(_ session: Session, isSelected: Bool, isExpanded: Bool) -> some View {
-        // One row-level tap (selects the session) with a small `.overlay` tap zone over just the
-        // chevron — not two separate `Button`s. Two `Button`s in the same plain `List` row fight
-        // over the same click on macOS (the row's own selection handling only reliably forwards a
-        // tap to *one* child control), which is exactly why the chevron stopped collapsing anything
-        // once this became a plain row instead of a `Section` header (headers aren't subject to
-        // that same row-click machinery). A single outer tap plus a layered hit-zone sidesteps the
-        // conflict entirely: whichever region the tap lands in is the only gesture that fires.
-        HStack(spacing: 2) {
+/// The neutral white rounded pill the custom-drawn variants use for selection — reads as
+/// "selected" whatever the user's `accentColor` is (see `SettingsView.paneRow`).
+struct SidebarSelectionPill: View {
+    let isSelected: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(isSelected ? Color.white.opacity(0.16) : Color.clear)
+    }
+}
+
+/// A small-caps group label with a collapse chevron, like Photos' "Collections"/"Albums" headers.
+/// Photos only reveals the chevron on hover; this does the same.
+struct SidebarGroupHeader: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    var trailing: AnyView? = nil
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            if let trailing { trailing }
             Image(systemName: "chevron.right")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(.secondary)
                 .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                .frame(width: 14, height: 14)
-
-            Text(session.name)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 5)
-                .padding(.horizontal, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(isSelected ? Color.white.opacity(0.16) : Color.clear)
-                )
+                .opacity(isHovered || !isExpanded ? 1 : 0)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 8)
+        .padding(.top, 12)
+        .padding(.bottom, 3)
         .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .onTapGesture {
-            selectedScene = nil
-            selectedSession = session
+            withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() }
         }
-        .overlay(alignment: .leading) {
-            Color.clear
-                .frame(width: 20)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    toggleCollapsed(session)
-                }
-        }
-    }
-
-    private func scenesFor(_ session: Session) -> [PhotoScene] {
-        scenes.filter { $0.session?.id == session.id }
-    }
-
-    /// A scene row, shown hanging off its session like a file tree's children — a vertical trunk
-    /// down the leading edge with a horizontal stub branching out to the label, in place of the
-    /// old flat `rectangle.stack` icon. `isLast` shortens the trunk to a corner (└) instead of a
-    /// tee (├) for the final scene in the session, matching how every file-tree UI (Finder's list
-    /// view, Xcode's project navigator via indentation guides) terminates a branch.
-    private func sceneRow(_ scene: PhotoScene, isLast: Bool, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                TreeConnector(isLast: isLast)
-                    .stroke(Color.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1))
-                    .frame(width: 14)
-                Text(scene.name)
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 5)
-            .padding(.horizontal, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isSelected ? Color.white.opacity(0.16) : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        // A plain rounded fill inside the row's own content, not `.listRowBackground` — that draws
-        // a flat, edge-to-edge rectangle behind the *whole* row (same "muddy full-bleed" shape
-        // `sessionHeader`'s doc comment explains moving away from), which would fight visually with
-        // this row's own rounded/inset pill.
-        .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
     }
 }
 
-/// The vertical trunk + horizontal branch stub `sceneRow` draws in place of a symbol icon — sized
-/// to whatever row height the `List` gives it (no fixed height here), so it always spans the full
-/// row regardless of font/dynamic-type size. `isLast` stops the trunk at the row's vertical center
-/// instead of running it to the bottom, since a final child has nothing below it to connect to.
-private struct TreeConnector: Shape {
+/// A rotating disclosure triangle with its own tap target — used by the custom-drawn variants
+/// so expanding a session never also selects it.
+struct DisclosureChevron: View {
+    let isExpanded: Bool
+    let isVisible: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(.secondary)
+            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+            .frame(width: 14, height: 14)
+            .opacity(isVisible ? 1 : 0)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard isVisible else { return }
+                withAnimation(.easeInOut(duration: 0.15)) { toggle() }
+            }
+    }
+}
+
+/// The vertical trunk + horizontal branch stub drawn in place of a scene icon in the Tree
+/// variant — sized to whatever row height it's given. `isLast` stops the trunk at the row's
+/// vertical center, since a final child has nothing below it to connect to.
+struct TreeConnector: Shape {
     var isLast: Bool
 
     func path(in rect: CGRect) -> Path {
