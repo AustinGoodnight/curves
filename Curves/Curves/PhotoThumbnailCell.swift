@@ -154,6 +154,8 @@ struct PhotoThumbnailCell: View, Equatable {
     /// tracking area per visible cell (profiled at ~13% of scroll time). `nil` keeps the cell's own
     /// `.onHover`, for any other host.
     var externalHover: Bool? = nil
+    /// How the photo sits in its cell — see `GridCellStyle`.
+    var style: GridCellStyle = .letterbox
 
     @State private var thumbnail: CGImage?
     /// Which photo `thumbnail`/`unavailability` belong to. A grid item is reused for different
@@ -181,6 +183,7 @@ struct PhotoThumbnailCell: View, Equatable {
             && (lhs.onToggleStack == nil) == (rhs.onToggleStack == nil)
             && (lhs.onOpenEditor == nil) == (rhs.onOpenEditor == nil)
             && lhs.externalHover == rhs.externalHover
+            && lhs.style == rhs.style
     }
 
     private var showsHover: Bool { externalHover ?? isHovering }
@@ -213,36 +216,8 @@ struct PhotoThumbnailCell: View, Equatable {
                         trailing: sceneBorder.trailingMerged ? -6 : 0
                     ))
                 }
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6).fill(Color.thumbnailMatBackground)
-                    if let thumbnail = displayedThumbnail {
-                        Image(decorative: thumbnail, scale: 1)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                    } else if let unavailability, loadedPath == asset.filePath {
-                        VStack(spacing: 4) {
-                            Image(systemName: unavailability.symbolName)
-                                .font(.title3)
-                            Text(unavailability.shortDescription)
-                                .font(.caption2)
-                        }
-                        .foregroundStyle(.secondary)
-                        .help(unavailabilityHelp(unavailability))
-                    } else {
-                        // A plain placeholder, not a `ProgressView`: each spinner is a real
-                        // AppKit view (`NSProgressIndicator`), and every cell scrolling into view
-                        // before its thumbnail lands created one — profiled as a large share of
-                        // scroll time, scaling with how many cells fit on screen.
-                        Image(systemName: "photo")
-                            .font(.title3)
-                            .foregroundStyle(.tertiary)
-                    }
-                    if asset.flag == .reject {
-                        Color.black.opacity(0.35)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .padding(sceneBorder == nil ? 0 : 5)
+                photoArea
+                    .padding(sceneBorder == nil ? 0 : 5)
             }
             .frame(maxWidth: .infinity)
             // 4:3 rather than a bare `.frame(height:)` constant — a fixed height was completely
@@ -254,15 +229,10 @@ struct PhotoThumbnailCell: View, Equatable {
             // — no need to duplicate the grid's own column math here the way the old per-columnCount
             // height formula did.
             .aspectRatio(4 / 3, contentMode: .fit)
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isSelected ? Color.white : .clear, lineWidth: 3)
-            )
-            .overlay(alignment: .topTrailing) { flagBadge }
-            .overlay(alignment: .topLeading) { colorDot }
-            .overlay(alignment: .bottomLeading) { stackBadgeView }
+            // Hugging styles put the outline and badges on the photo itself (`huggedPhoto`);
+            // the rest put them on the fixed 4:3 cell.
+            .modifier(CellDecorations(isEnabled: !style.hugsPhoto, cornerRadius: 6, decorate: decorate))
             .overlay(alignment: .topLeading) { sceneNameLabel }
-            .overlay(alignment: .topTrailing) { editButton }
             .modifier(OwnHoverTracking(isEnabled: externalHover == nil) { isHovering = $0 })
 
             // One `Text` of five glyphs rather than five `Image` views in a `ForEach` — cheaper
@@ -281,6 +251,120 @@ struct PhotoThumbnailCell: View, Equatable {
         .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
             await loadThumbnail()
         }
+    }
+
+
+    // MARK: - Cell styles
+
+    @ViewBuilder private var photoArea: some View {
+        if style.hugsPhoto, let thumbnail = displayedThumbnail {
+            // `Color.clear` takes the cell's full 4:3 box; the photo inside sizes itself to fit it
+            // at its own aspect ratio, so the outline/mat hug the photo with no GeometryReader.
+            Color.clear.overlay { huggedPhoto(thumbnail) }
+        } else {
+            boxedPhoto
+        }
+    }
+
+    /// Floating/Print: the photo at its own aspect ratio, decorated on its own frame.
+    @ViewBuilder private func huggedPhoto(_ thumbnail: CGImage) -> some View {
+        let photo = Image(decorative: thumbnail, scale: 1)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .overlay { if asset.flag == .reject { Color.black.opacity(0.35) } }
+        if style == .print {
+            photo
+                .clipShape(RoundedRectangle(cornerRadius: 1.5))
+                .padding(5)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.10)))
+                .modifier(CellDecorations(isEnabled: true, cornerRadius: 4, decorate: decorate))
+        } else {
+            photo
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .modifier(CellDecorations(isEnabled: true, cornerRadius: 4, decorate: decorate))
+        }
+    }
+
+    /// Every other style: the photo inside the fixed 4:3 box, over `boxBackground`.
+    private var boxedPhoto: some View {
+        ZStack {
+            boxBackground
+            if let thumbnail = displayedThumbnail {
+                // In a `Color.clear` overlay so `.fill` crops to the box instead of growing it.
+                Color.clear.overlay {
+                    Image(decorative: thumbnail, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: style == .squareCrop ? .fill : .fit)
+                }
+                .clipped()
+            } else if let unavailability, loadedPath == asset.filePath {
+                VStack(spacing: 4) {
+                    Image(systemName: unavailability.symbolName)
+                        .font(.title3)
+                    Text(unavailability.shortDescription)
+                        .font(.caption2)
+                }
+                .foregroundStyle(.secondary)
+                .help(unavailabilityHelp(unavailability))
+            } else {
+                // A plain placeholder, not a `ProgressView`: each spinner is a real
+                // AppKit view (`NSProgressIndicator`), and every cell scrolling into view
+                // before its thumbnail lands created one — profiled as a large share of
+                // scroll time, scaling with how many cells fit on screen.
+                Image(systemName: "photo")
+                    .font(.title3)
+                    .foregroundStyle(.tertiary)
+            }
+            if asset.flag == .reject {
+                Color.black.opacity(0.35)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder private var boxBackground: some View {
+        switch style {
+        case .hoverBox:
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.thumbnailMatBackground)
+                .opacity(showsHover || isSelected ? 1 : 0)
+        case .ambient:
+            if let ambient = AmbientColorCache.image(for: asset.filePath, from: displayedThumbnail) {
+                // A ~16px copy of the photo stretched over the box — upscaling smooths it into a
+                // soft wash of the photo's own colors, for the price of one tiny bitmap per photo
+                // (no per-cell blur pass).
+                Color.clear.overlay {
+                    Image(decorative: ambient, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                }
+                .clipped()
+                .overlay(Color.black.opacity(0.45))
+            } else {
+                Color.thumbnailMatBackground
+            }
+        case .floating, .print:
+            // Only reached while the thumbnail is still loading (or unavailable).
+            RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.04))
+        case .letterbox, .squareCrop:
+            RoundedRectangle(cornerRadius: 6).fill(Color.thumbnailMatBackground)
+        }
+    }
+
+    /// Selection outline and badges, applied to whichever frame the style decorates.
+    private func decorate(_ content: AnyView, cornerRadius: CGFloat) -> AnyView {
+        AnyView(
+            content
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .stroke(isSelected ? Color.white : .clear, lineWidth: 3)
+                )
+                .overlay(alignment: .topTrailing) { flagBadge }
+                .overlay(alignment: .topLeading) { colorDot }
+                .overlay(alignment: .bottomLeading) { stackBadgeView }
+                .overlay(alignment: .topTrailing) { editButton }
+        )
     }
 
     /// Flat translucent fill behind the flag/stack badges — deliberately not `.thinMaterial`: a
@@ -463,5 +547,48 @@ private struct OwnHoverTracking: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Applies `PhotoThumbnailCell`'s selection outline and badges when enabled — the cell's 4:3 box
+/// gets them for boxed styles, the photo's own frame for hugging ones.
+private struct CellDecorations: ViewModifier {
+    let isEnabled: Bool
+    let cornerRadius: CGFloat
+    let decorate: (AnyView, CGFloat) -> AnyView
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            decorate(AnyView(content), cornerRadius)
+        } else {
+            content
+        }
+    }
+}
+
+/// Tiny (16px-wide) copies of thumbnails for `GridCellStyle.ambient`, built once per photo on first
+/// draw. Main-actor only, like every cell that reads it.
+@MainActor
+enum AmbientColorCache {
+    private static let cache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.countLimit = 5000
+        return cache
+    }()
+
+    static func image(for path: String, from thumbnail: CGImage?) -> CGImage? {
+        if let cached = cache.object(forKey: path as NSString) { return cached }
+        guard let thumbnail, thumbnail.width > 0, thumbnail.height > 0 else { return nil }
+        let width = 16
+        let height = max(1, Int((Double(thumbnail.height) / Double(thumbnail.width) * 16).rounded()))
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(thumbnail, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let tiny = context.makeImage() else { return nil }
+        cache.setObject(tiny, forKey: path as NSString)
+        return tiny
     }
 }

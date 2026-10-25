@@ -50,6 +50,7 @@ struct CullingGridView: View {
     /// behavior only matters for keyboard navigation, which can move focus off-screen.
     @State private var scrollRequest: PhotoCollectionGrid.ScrollRequest?
     @Environment(ColorSchemeStore.self) private var uiColors
+    @AppStorage(AppSettingsKey.gridCellStyle) private var cellStyle: GridCellStyle = .letterbox
     @FocusState private var isFocused: Bool
 
     private let spacing: CGFloat = 12
@@ -173,7 +174,7 @@ struct CullingGridView: View {
         case .single(let asset):
             return PhotoThumbnailCell(
                 asset: asset, isSelected: selection.contains(asset.id), sceneBorder: sceneBorder,
-                onOpenEditor: { onOpenEditor(asset) }, externalHover: isHovered
+                onOpenEditor: { onOpenEditor(asset) }, externalHover: isHovered, style: cellStyle
             )
         case .stackCover(let stack, let cover, let count):
             return PhotoThumbnailCell(
@@ -183,7 +184,8 @@ struct CullingGridView: View {
                 onToggleStack: { onToggleStack(stack.id, true) },
                 sceneBorder: sceneBorder,
                 onOpenEditor: { onOpenEditor(cover) },
-                externalHover: isHovered
+                externalHover: isHovered,
+                style: cellStyle
             )
         case .stackMember(let asset, let position, let total):
             return PhotoThumbnailCell(
@@ -193,7 +195,8 @@ struct CullingGridView: View {
                 onToggleStack: position == 1 ? { collapseStack(containing: asset) } : nil,
                 sceneBorder: sceneBorder,
                 onOpenEditor: { onOpenEditor(asset) },
-                externalHover: isHovered
+                externalHover: isHovered,
+                style: cellStyle
             )
         }
     }

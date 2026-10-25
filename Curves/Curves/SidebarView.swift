@@ -204,6 +204,7 @@ struct SidebarView: View, Equatable {
             }
             if developerMode {
                 SidebarStylePicker()
+                GridCellStylePicker()
             }
             HStack(spacing: 6) {
                 Button {
@@ -266,6 +267,42 @@ private struct SidebarStylePicker: View {
                 .foregroundStyle(Color.white.opacity(0.2))
         )
         .help("Developer Mode: compare sidebar layouts")
+    }
+}
+
+/// Developer Mode's switcher between session-grid thumbnail styles (`GridCellStyle`) — lives here
+/// beside the sidebar picker so both comparisons are one click away from the grid.
+private struct GridCellStylePicker: View {
+    @AppStorage(AppSettingsKey.gridCellStyle) private var style: GridCellStyle = .letterbox
+
+    var body: some View {
+        Menu {
+            ForEach(GridCellStyle.allCases) { option in
+                Button {
+                    style = option
+                } label: {
+                    if option == style {
+                        Label("\(option.label) — \(option.summary)", systemImage: "checkmark")
+                    } else {
+                        Text("\(option.label) — \(option.summary)")
+                    }
+                }
+            }
+        } label: {
+            Text("Grid: \(style.label)")
+                .font(.caption.weight(.semibold))
+        }
+        .menuStyle(.borderlessButton)
+        .controlSize(.small)
+        .tint(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .foregroundStyle(Color.white.opacity(0.2))
+        )
+        .help("Developer Mode: compare grid thumbnail styles")
     }
 }
 

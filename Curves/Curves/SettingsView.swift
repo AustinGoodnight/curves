@@ -40,6 +40,7 @@ struct SettingsView: View {
     @AppStorage(AppSettingsKey.whiteBalanceControlStyle) private var whiteBalanceStyle: WhiteBalanceControlStyle = .classic
     @AppStorage(AppSettingsKey.developerMode) private var developerMode = false
     @AppStorage(AppSettingsKey.sidebarStyle) private var sidebarStyle: SidebarStyle = .hybrid
+    @AppStorage(AppSettingsKey.gridCellStyle) private var gridCellStyle: GridCellStyle = .letterbox
     @AppStorage(AppSettingsKey.importRawOnly) private var importRawOnly = false
     @AppStorage(AppSettingsKey.importIncludeSubfolders) private var importIncludeSubfolders = true
     @Environment(ColorSchemeStore.self) private var uiColors
@@ -248,6 +249,15 @@ struct SettingsView: View {
                 Text("Also switchable from the bottom of the sidebar while Developer Mode is on.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            section("Grid Thumbnail Style") {
+                Picker("Grid Thumbnail Style", selection: $gridCellStyle) {
+                    ForEach(GridCellStyle.allCases) { style in
+                        Text("\(style.label) — \(style.summary)").tag(style)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
             }
         }
     }

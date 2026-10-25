@@ -41,6 +41,50 @@ enum AppSettingsKey {
     /// Import recurses into subfolders. Defaults to on (read with `?? true`, since an unset
     /// `bool(forKey:)` is `false`).
     static let importIncludeSubfolders = "importIncludeSubfolders"
+    /// `GridCellStyle` for the session grid's thumbnails — picked from Developer Mode while the
+    /// candidates are compared.
+    static let gridCellStyle = "gridCellStyle"
+}
+
+/// How a session-grid thumbnail sits in its 4:3 cell (`PhotoThumbnailCell`) — candidates for
+/// replacing the grey letterbox box behind every photo, switchable from Developer Mode.
+enum GridCellStyle: String, CaseIterable, Identifiable {
+    case letterbox
+    case floating
+    case squareCrop
+    case print
+    case hoverBox
+    case ambient
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .letterbox: return "Letterbox"
+        case .floating: return "Floating"
+        case .squareCrop: return "Fill"
+        case .print: return "Print"
+        case .hoverBox: return "Hover Box"
+        case .ambient: return "Ambient"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .letterbox: return "Current: grey box behind every photo"
+        case .floating: return "No box; the photo floats, outline hugs it"
+        case .squareCrop: return "Photo fills the cell, cropped to fit"
+        case .print: return "Thin mat that hugs the photo, like a print"
+        case .hoverBox: return "No box until hovered or selected"
+        case .ambient: return "Box tinted with the photo's own colors"
+        }
+    }
+
+    /// Whether the selection outline and badges attach to the photo's own frame rather than the
+    /// fixed 4:3 cell.
+    var hugsPhoto: Bool {
+        self == .floating || self == .print
+    }
 }
 
 /// Candidate layouts for the library sidebar (`SidebarView`), switchable at runtime from Developer
