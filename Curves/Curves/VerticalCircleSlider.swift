@@ -40,6 +40,9 @@ struct VerticalCircleSlider: View {
     var diamondThumb: Bool = false
 
     @State private var previousDragY: CGFloat? = nil
+    /// Where inside the thumb the drag grabbed it, so the thumb doesn't jump its own center to the
+    /// pointer on mouse-down — 0 for a click on the bare track, which still jumps there.
+    @State private var grabOffset: CGFloat = 0
 
     private let trackWidth: CGFloat = 24
     // Recessed inside the track, not overflowing past it — matches `MinimalSlider`'s own thumb.
@@ -47,6 +50,8 @@ struct VerticalCircleSlider: View {
     /// Matches `MinimalSlider`'s own diamond sizing exactly (`thumbDiameter * 0.72`).
     private let diamondSide: CGFloat = 14 * 0.72
     private let fineFactor: CGFloat = 0.2
+    /// A little larger than the thumb itself, so a grab near its edge still counts as grabbing it.
+    private let thumbGrabRadius: CGFloat = 10
 
     var body: some View {
         GeometryReader { geo in
@@ -86,12 +91,17 @@ struct VerticalCircleSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
+                        if previousDragY == nil {
+                            let thumbY = (1 - fraction(for: value)) * height
+                            let offset = thumbY - drag.startLocation.y
+                            grabOffset = abs(offset) <= thumbGrabRadius ? offset : 0
+                        }
                         if NSEvent.modifierFlags.contains(.shift), let previousDragY {
                             let deltaFraction = ((previousDragY - drag.location.y) / height) * fineFactor
                             let newFraction = min(max(fraction(for: value) + deltaFraction, 0), 1)
                             value = range.lowerBound + Double(newFraction) * (range.upperBound - range.lowerBound)
                         } else {
-                            let f = min(max(1 - drag.location.y / height, 0), 1)
+                            let f = min(max(1 - (drag.location.y + grabOffset) / height, 0), 1)
                             value = range.lowerBound + Double(f) * (range.upperBound - range.lowerBound)
                         }
                         previousDragY = drag.location.y

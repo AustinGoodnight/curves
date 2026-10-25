@@ -77,7 +77,7 @@ public final class RawImageRenderer {
         }
     }
 
-    /// Runs one stage's kernel passes (Dehaze → Filmic-or-AgX → ColorBalance → ColorZones →
+    /// Runs one stage's kernel passes (Exposure → Dehaze → Filmic-or-AgX → ColorBalance → ColorZones →
     /// RGBCurve → LUT3D, each skipped when `nil`) on top of `image`. Called once per active
     /// stage, in stack order, with each call's result feeding the next — a real sequential
     /// composite, not a merged parameter set (see `StageParameters`'s doc comment for why).
@@ -86,6 +86,12 @@ public final class RawImageRenderer {
     /// disagree; the app target's UI is what actually keeps them mutually exclusive.
     private func applyStage(_ params: StageParameters, to image: CIImage) -> CIImage {
         var output = image
+        if let exposure = params.exposure, exposure != 0 {
+            let adjust = CIFilter.exposureAdjust()
+            adjust.inputImage = output
+            adjust.ev = Float(exposure)
+            output = adjust.outputImage ?? output
+        }
         if let dehaze = params.dehaze {
             output = DehazeKernel.apply(to: output, params: dehaze)
         }
@@ -143,7 +149,7 @@ public final class RawImageRenderer {
     /// via `scaleFactor` when `maxPixelSize` is given (see `renderPreview`'s doc comment for why
     /// that only makes sense on the RAW path — a decoded JPEG/PNG is already close to display
     /// size, so it's scaled at the tail end like every other format instead).
-    private func decodedImage(baseParams: RawBaseParameters, maxPixelSize: CGFloat?, draft: Bool) -> CIImage? {
+    private func decodedImage(baseParams: RawBaseParameters, maxPixelSize: CGFloat?) -> CIImage? {
         guard filter != nil || standardImage != nil else { return nil }
         apply(baseParams)
         if let filter {
@@ -153,7 +159,13 @@ public final class RawImageRenderer {
             } else {
                 filter.scaleFactor = 1
             }
-            filter.isDraftModeEnabled = draft
+            // `isDraftModeEnabled` is deliberately left alone (always off), never set per render:
+            // flipping it invalidates `CIRAWFilter`'s cached demosaic, so every switch between a
+            // mid-drag draft render and the settled one after it forced a full RAW re-decode —
+            // measured at 3.6–4.6s for the first draft render of each drag, long enough that edits
+            // only appeared after the mouse was released. At preview `scaleFactor` the non-draft
+            // render already runs in ~75ms, so draft demosaicing bought nothing. `draft` still
+            // lowers denoise quality (`DenoiseFilter`), which doesn't touch this cache.
             return filter.outputImage
         }
         return standardImage
@@ -164,11 +176,11 @@ public final class RawImageRenderer {
     /// Sets `CIRAWFilter.scaleFactor` so the demosaic itself runs at roughly preview resolution
     /// instead of the RAW's full native size — on a 40-60MP sensor that's the difference between
     /// decoding ~1600px and ~8000px on the long side, and every downstream kernel inherits the
-    /// same reduction since they all run after this. `draft` additionally trades a bit of demosaic
-    /// quality for speed — pass `true` while the user is actively dragging a control, `false` once
+    /// same reduction since they all run after this. `draft` additionally trades a bit of denoise
+    /// quality for speed (it no longer touches demosaicing — see `decodedImage`) — pass `true` while the user is actively dragging a control, `false` once
     /// input has settled for a crisper pass.
     public func renderPreview(baseParams: RawBaseParameters, stageStack: [StageParameters], maxPixelSize: CGFloat, draft: Bool = false) -> CGImage? {
-        guard var output = decodedImage(baseParams: baseParams, maxPixelSize: maxPixelSize, draft: draft) else { return nil }
+        guard var output = decodedImage(baseParams: baseParams, maxPixelSize: maxPixelSize) else { return nil }
         if let denoise = baseParams.denoise {
             output = DenoiseFilter.apply(to: output, params: denoise, draft: draft)
         }
@@ -200,7 +212,7 @@ public final class RawImageRenderer {
     /// than before it, so a resized export still benefits from filtering/grading computed at full
     /// detail instead of at the smaller output size.
     public func renderFullResolution(baseParams: RawBaseParameters, stageStack: [StageParameters], maxLongEdge: CGFloat? = nil) -> CGImage? {
-        guard var output = decodedImage(baseParams: baseParams, maxPixelSize: nil, draft: false) else { return nil }
+        guard var output = decodedImage(baseParams: baseParams, maxPixelSize: nil) else { return nil }
         if let denoise = baseParams.denoise {
             output = DenoiseFilter.apply(to: output, params: denoise, draft: false)
         }

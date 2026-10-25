@@ -9,7 +9,7 @@ import CoreImage
 /// Those two are genuine separate `View` types (not computed properties) specifically so that
 /// dragging a control in one doesn't force SwiftUI to re-diff the other; see
 /// `EditorRenderCoordinator`'s doc comment for the full story on why that split exists.
-struct EditorView: View {
+struct EditorView: View, Equatable {
     let asset: PhotoAsset
     /// Threaded down to `StagesSidebarView`'s "Stack" section, which also lets you jump to a
     /// different photo without leaving the editor (`SessionFilmstripView`, `ContentView`'s other
@@ -118,6 +118,14 @@ struct EditorView: View {
         }
     }
 
+    /// Same photo means same editor — `onSelectAsset` is always `ContentView.openEditor`, a fresh
+    /// but behaviorally identical closure on every parent pass, so it's left out on purpose. Lets
+    /// `.equatable()` at the call site skip this whole view when `ContentView` re-runs for reasons
+    /// that have nothing to do with it (every slider tick — see that call site's comment).
+    nonisolated static func == (lhs: EditorView, rhs: EditorView) -> Bool {
+        lhs.asset.persistentModelID == rhs.asset.persistentModelID
+    }
+
     init(asset: PhotoAsset, onSelectAsset: @escaping (PhotoAsset) -> Void) {
         self.asset = asset
         self.onSelectAsset = onSelectAsset
@@ -145,141 +153,149 @@ struct EditorView: View {
                 )
                 .frame(minWidth: 160, idealWidth: 200, maxWidth: 280)
 
-                ZStack {
-                    previewBackgroundColor
-                    if let maskEditingStage, let previewImage = coordinator.previewImage {
-                        AssistedMaskEditorOverlay(
-                            stage: maskEditingStage,
-                            previewImage: previewImage,
-                            onFinished: {
-                                self.maskEditingStage = nil
-                                scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
-                            }
-                        )
-                    } else if let gradientEditingStage, let previewImage = coordinator.previewImage {
-                        GradientMaskEditorOverlay(
-                            stage: gradientEditingStage,
-                            previewImage: previewImage,
-                            onFinished: {
-                                self.gradientEditingStage = nil
-                                scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
-                            }
-                        )
-                    } else if let colorRangeEditingStage, let previewImage = coordinator.previewImage {
-                        ColorRangeMaskEditorOverlay(
-                            stage: colorRangeEditingStage,
-                            previewImage: previewImage,
-                            onFinished: {
-                                self.colorRangeEditingStage = nil
-                                scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
-                            }
-                        )
-                    } else if let objectMaskEditingStage, let previewImage = coordinator.previewImage {
-                        ObjectMaskEditorOverlay(
-                            stage: objectMaskEditingStage,
-                            previewImage: previewImage,
-                            onFinished: {
-                                self.objectMaskEditingStage = nil
-                                scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
-                            }
-                        )
-                    } else if paintedFillEditing, coordinator.isReady {
-                        PaintedFillEditorOverlay(
-                            asset: asset,
-                            activeStages: activeStages,
-                            coordinator: coordinator,
-                            onFinished: {
-                                paintedFillEditing = false
-                                scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
-                            }
-                        )
-                    } else if cropEditing, coordinator.isReady {
-                        CropEditorOverlay(
-                            asset: asset,
-                            activeStages: activeStages,
-                            coordinator: coordinator,
-                            onFinished: {
-                                cropEditing = false
-                                scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
-                            }
-                        )
-                    } else if spotRemovalEditing, coordinator.isReady {
-                        SpotRemovalEditorOverlay(
-                            asset: asset,
-                            activeStages: activeStages,
-                            coordinator: coordinator,
-                            onFinished: {
-                                spotRemovalEditing = false
-                                scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
-                            }
-                        )
-                    } else if objectRemovalEditing, coordinator.isReady {
-                        RemoveObjectEditorOverlay(
-                            asset: asset,
-                            activeStages: activeStages,
-                            coordinator: coordinator,
-                            onFinished: {
-                                objectRemovalEditing = false
-                                scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
-                            }
-                        )
-                    } else if let jpgPreviewAsset {
-                        ZStack {
-                            if let jpgPreviewImage {
-                                ZoomableImagePane(previewImage: jpgPreviewImage)
-                                    .id(jpgPreviewAsset.filePath)
-                            } else {
-                                ProgressView("Decoding JPG…")
-                                    .tint(.white)
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                        .overlay(alignment: .bottom) {
-                            HStack(spacing: 10) {
-                                Text("\(jpgPreviewAsset.fileName) — no edits applied")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                Button("Back to RAW") { self.jpgPreviewAsset = nil }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(.white)
-                                    .fontWeight(.semibold)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                            .padding(.bottom, 16)
-                        }
-                    } else if let previewImage = coordinator.previewImage {
-                        ZoomableImagePane(
-                            previewImage: previewImage,
-                            onZoomChange: { coordinator.updateZoomResolution(scale: $0) },
-                            onPickPoint: isPickingWhiteBalance ? { pickWhiteBalance(at: $0) } : nil
-                        )
-                        .id(asset.filePath)
-                        .overlay(alignment: .bottom) {
-                            if isPickingWhiteBalance {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "eyedropper")
-                                    Text("Click something white or neutral grey")
-                                        .font(.caption.weight(.semibold))
-                                    Button("Cancel") { isPickingWhiteBalance = false }
-                                        .buttonStyle(.plain)
-                                        .fontWeight(.semibold)
-                                        .keyboardShortcut(.cancelAction)
+                // Every `coordinator.previewImage`/`isReady`/`loadFailure` read for the image pane
+                // happens inside this closure, so it's `ObservationScope`'s body — not this one —
+                // that a finished render invalidates. Read directly here, every draft render
+                // mid-drag re-ran *this* body, which rebuilt `StagesSidebarView`/
+                // `EditorSidebarView`/`ColorBalanceBarView` (closure/binding inputs SwiftUI can't
+                // prove unchanged, so all three re-diffed) once per render while the user dragged.
+                ObservationScope {
+                    ZStack {
+                        previewBackgroundColor
+                        if let maskEditingStage, let previewImage = coordinator.previewImage {
+                            AssistedMaskEditorOverlay(
+                                stage: maskEditingStage,
+                                previewImage: previewImage,
+                                onFinished: {
+                                    self.maskEditingStage = nil
+                                    scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
                                 }
-                                .foregroundStyle(.white)
+                            )
+                        } else if let gradientEditingStage, let previewImage = coordinator.previewImage {
+                            GradientMaskEditorOverlay(
+                                stage: gradientEditingStage,
+                                previewImage: previewImage,
+                                onFinished: {
+                                    self.gradientEditingStage = nil
+                                    scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
+                                }
+                            )
+                        } else if let colorRangeEditingStage, let previewImage = coordinator.previewImage {
+                            ColorRangeMaskEditorOverlay(
+                                stage: colorRangeEditingStage,
+                                previewImage: previewImage,
+                                onFinished: {
+                                    self.colorRangeEditingStage = nil
+                                    scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
+                                }
+                            )
+                        } else if let objectMaskEditingStage, let previewImage = coordinator.previewImage {
+                            ObjectMaskEditorOverlay(
+                                stage: objectMaskEditingStage,
+                                previewImage: previewImage,
+                                onFinished: {
+                                    self.objectMaskEditingStage = nil
+                                    scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
+                                }
+                            )
+                        } else if paintedFillEditing, coordinator.isReady {
+                            PaintedFillEditorOverlay(
+                                asset: asset,
+                                activeStages: activeStages,
+                                coordinator: coordinator,
+                                onFinished: {
+                                    paintedFillEditing = false
+                                    scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
+                                }
+                            )
+                        } else if cropEditing, coordinator.isReady {
+                            CropEditorOverlay(
+                                asset: asset,
+                                activeStages: activeStages,
+                                coordinator: coordinator,
+                                onFinished: {
+                                    cropEditing = false
+                                    scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
+                                }
+                            )
+                        } else if spotRemovalEditing, coordinator.isReady {
+                            SpotRemovalEditorOverlay(
+                                asset: asset,
+                                activeStages: activeStages,
+                                coordinator: coordinator,
+                                onFinished: {
+                                    spotRemovalEditing = false
+                                    scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
+                                }
+                            )
+                        } else if objectRemovalEditing, coordinator.isReady {
+                            RemoveObjectEditorOverlay(
+                                asset: asset,
+                                activeStages: activeStages,
+                                coordinator: coordinator,
+                                onFinished: {
+                                    objectRemovalEditing = false
+                                    scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator, history: history)
+                                }
+                            )
+                        } else if let jpgPreviewAsset {
+                            ZStack {
+                                if let jpgPreviewImage {
+                                    ZoomableImagePane(previewImage: jpgPreviewImage)
+                                        .id(jpgPreviewAsset.filePath)
+                                } else {
+                                    ProgressView("Decoding JPG…")
+                                        .tint(.white)
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .overlay(alignment: .bottom) {
+                                HStack(spacing: 10) {
+                                    Text("\(jpgPreviewAsset.fileName) — no edits applied")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                    Button("Back to RAW") { self.jpgPreviewAsset = nil }
+                                        .buttonStyle(.plain)
+                                        .foregroundStyle(.white)
+                                        .fontWeight(.semibold)
+                                }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8))
                                 .padding(.bottom, 16)
                             }
+                        } else if let previewImage = coordinator.previewImage {
+                            ZoomableImagePane(
+                                previewImage: previewImage,
+                                onZoomChange: { coordinator.updateZoomResolution(scale: $0) },
+                                onPickPoint: isPickingWhiteBalance ? { pickWhiteBalance(at: $0) } : nil
+                            )
+                            .id(asset.filePath)
+                            .overlay(alignment: .bottom) {
+                                if isPickingWhiteBalance {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "eyedropper")
+                                        Text("Click something white or neutral grey")
+                                            .font(.caption.weight(.semibold))
+                                        Button("Cancel") { isPickingWhiteBalance = false }
+                                            .buttonStyle(.plain)
+                                            .fontWeight(.semibold)
+                                            .keyboardShortcut(.cancelAction)
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                                    .padding(.bottom, 16)
+                                }
+                            }
+                        } else if let loadFailure = coordinator.loadFailure {
+                            UnavailableFileView(availability: loadFailure, asset: asset)
+                        } else {
+                            ProgressView("Decoding RAW…")
+                                .tint(.white)
+                                .foregroundStyle(.white)
                         }
-                    } else if let loadFailure = coordinator.loadFailure {
-                        UnavailableFileView(availability: loadFailure, asset: asset)
-                    } else {
-                        ProgressView("Decoding RAW…")
-                            .tint(.white)
-                            .foregroundStyle(.white)
                     }
                 }
                 .frame(minWidth: 480, minHeight: 400)
@@ -460,6 +476,16 @@ struct EditorView: View {
     /// that equal to `colorFaderTrackHeight` gives `diameter = colorFaderTrackHeight - 26`.
     private var wheelDiameter: CGFloat {
         colorFaderTrackHeight - 26
+    }
+}
+
+/// Runs `content` inside its own `body`, so any `@Observable` property `content` reads registers
+/// a dependency on *this* small view instead of the caller — see its use in `EditorView.body`.
+private struct ObservationScope<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
     }
 }
 

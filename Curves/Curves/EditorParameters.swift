@@ -232,6 +232,7 @@ func lut3DParameters(for stage: Stage) -> LUT3DParameters? {
 
 func stageParameters(for stage: Stage, detailEnabled: Bool) -> StageParameters {
     StageParameters(
+        exposure: stage.editExposure,
         dehaze: dehazeParameters(for: stage, detailEnabled: detailEnabled),
         filmicRGB: filmicParameters(for: stage),
         agx: agxParameters(for: stage),

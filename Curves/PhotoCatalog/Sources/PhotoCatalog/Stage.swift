@@ -69,11 +69,11 @@ public enum StageKind: Int, Codable, Sendable {
 ///
 /// Holds the five *stackable* kernel-module parameter groups: Dehaze, plus the four that used to
 /// live directly on `PhotoAsset` (Filmic RGB, Color Balance RGB, RGB Curve, Color Zones) — see
-/// each field's doc comment there for the original rationale, unchanged by the move. Exposure/
-/// white-balance/sharpness stay on `PhotoAsset` itself rather than becoming per-stage: those are
-/// native `CIRAWFilter` inputs applied once during RAW decode, before any stage's kernel passes
-/// run, so they can't be meaningfully stacked per-stage the way the five `CIColorKernel` modules
-/// can.
+/// each field's doc comment there for the original rationale, unchanged by the move. White-
+/// balance/sharpness stay on `PhotoAsset` itself rather than becoming per-stage: those are native
+/// `CIRAWFilter` inputs applied once during RAW decode, before any stage's kernel passes run, so
+/// they can't be meaningfully stacked per-stage the way the `CIColorKernel` modules can. Exposure
+/// is the exception — see `editExposure` below.
 @Model
 public final class Stage {
     public var id: UUID = UUID()
@@ -136,6 +136,16 @@ public final class Stage {
     public var colorRangeFeather: Double?
     /// Flips which pixels are fully selected vs. fully excluded, same role as `gradientInverted`.
     public var colorRangeInverted: Bool?
+
+    /// Per-stage exposure in EV stops (`nil`/0 = no change) — a post-decode linear multiply, first
+    /// in this stage's kernel chain, so it respects `maskData` like every other module here. The
+    /// Single stage's Exposure slider deliberately does *not* write this: it keeps driving
+    /// `PhotoAsset.editExposure` (the decode-time `CIRAWFilter` input — better highlight handling,
+    /// and every edit made before per-stage exposure existed keeps rendering identically). Scene,
+    /// custom, and mask stages write this field instead. The Single stage's own value is still
+    /// rendered if something (a pasted snapshot) ever sets it, so nothing applied is ever hidden
+    /// from the render.
+    public var editExposure: Double?
 
     /// `nil` means no haze removal — see `DehazeKernel`/`DehazeParameters` in `RawEngine`. No
     /// separate `editDehazeEnabled` switch of its *own* — `nil`/0 is already a true no-op — but its

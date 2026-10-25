@@ -64,6 +64,14 @@ struct CompactPhotoThumbnail: View {
 /// contact-sheet filmstrip looks. `Image.aspectRatio(_:contentMode:)` given an explicit ratio (not
 /// just a `ContentMode`) is what makes `.frame(maxWidth: .infinity)` alone enough to get the right
 /// height — no `GeometryReader` needed to read back an available width.
+///
+/// Also where photos get culled without leaving the editor: hovering shows a star/pick/reject bar
+/// along the bottom (`cullingBar`), the same actions sit in the right-click menu, and a rejected
+/// photo dims the way it does in the grid. Each change writes straight to the asset and its
+/// sidecar, same as the grid's keyboard shortcuts (`CullingGridView.handleKeyPress`). The filmstrip
+/// list itself isn't rebuilt on a change, so a photo stays put even when it no longer matches an
+/// active rating/flag filter — it drops out the next time the list rebuilds, rather than vanishing
+/// out from under the cursor mid-cull.
 private struct FilmstripThumbnail: View {
     let asset: PhotoAsset
     let isCurrent: Bool
@@ -71,6 +79,7 @@ private struct FilmstripThumbnail: View {
 
     @State private var thumbnail: CGImage?
     @State private var unavailability: FileAvailability?
+    @State private var isHovering = false
     @Environment(ColorSchemeStore.self) private var uiColors
 
     /// From the *loaded thumbnail's* own pixel dimensions, not `asset.pixelWidth`/`pixelHeight` —
@@ -102,6 +111,9 @@ private struct FilmstripThumbnail: View {
                     ProgressView().controlSize(.small)
                 }
             }
+            if asset.flag == .reject {
+                Color.black.opacity(0.45)
+            }
         }
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 5))
@@ -110,10 +122,109 @@ private struct FilmstripThumbnail: View {
                 RoundedRectangle(cornerRadius: 5).stroke(uiColors.accentColor, lineWidth: 3)
             }
         }
-        .overlay(alignment: .bottomLeading) { stackBadge }
+        .overlay(alignment: .bottomLeading) { if !isHovering { stackBadge } }
+        .overlay(alignment: .topTrailing) { flagBadge }
+        .overlay(alignment: .bottom) { cullingBar }
+        .onHover { isHovering = $0 }
+        .contextMenu { cullingMenu }
         .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
             (thumbnail, unavailability) = await loadCachedThumbnail(for: asset)
         }
+    }
+
+    /// Stars plus pick/reject, along the bottom edge. Always shown while hovering; otherwise only
+    /// when there's a rating to show, so an unrated, unflagged strip stays clean. Clicking the star
+    /// that's already the rating clears it, matching the grid's toggle-off behavior for flags.
+    @ViewBuilder private var cullingBar: some View {
+        if isHovering || asset.rating > 0 {
+            HStack(spacing: 1) {
+                ForEach(1...5, id: \.self) { star in
+                    Button {
+                        setRating(asset.rating == star ? 0 : star)
+                    } label: {
+                        Image(systemName: star <= asset.rating ? "star.fill" : "star")
+                            .font(.system(size: 9))
+                            .foregroundStyle(star <= asset.rating ? Color.yellow : Color.white.opacity(0.75))
+                            .frame(width: 13, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(asset.rating == star ? "Clear rating" : "Rate \(star) star\(star == 1 ? "" : "s")")
+                }
+                if isHovering {
+                    Spacer(minLength: 2)
+                    flagButton(.pick, systemImage: "flag.fill", color: .green, help: "Pick")
+                    flagButton(.reject, systemImage: "xmark.circle.fill", color: .red, help: "Reject")
+                }
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .frame(maxWidth: isHovering ? .infinity : nil)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+            .padding(4)
+        }
+    }
+
+    private func flagButton(_ flag: FlagState, systemImage: String, color: Color, help: String) -> some View {
+        let isOn = asset.flag == flag
+        return Button {
+            setFlag(isOn ? .none : flag)
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 10))
+                .foregroundStyle(isOn ? color : Color.white.opacity(0.75))
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isOn ? "Clear \(help)" : help)
+    }
+
+    /// Same badges as the grid's `PhotoThumbnailCell.flagBadge`, hidden while hovering since the
+    /// culling bar shows the flag state then.
+    @ViewBuilder private var flagBadge: some View {
+        if !isHovering {
+            switch asset.flag {
+            case .pick:
+                Image(systemName: "flag.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.green)
+                    .padding(3)
+                    .background(.thinMaterial, in: Circle())
+                    .padding(4)
+            case .reject:
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.red)
+                    .padding(3)
+                    .background(.thinMaterial, in: Circle())
+                    .padding(4)
+            case .none:
+                EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder private var cullingMenu: some View {
+        Picker("Rating", selection: Binding(get: { asset.rating }, set: { setRating($0) })) {
+            Text("No Rating").tag(0)
+            ForEach(1...5, id: \.self) { star in
+                Text(String(repeating: "★", count: star)).tag(star)
+            }
+        }
+        Divider()
+        Button(asset.flag == .pick ? "Unpick" : "Pick") { setFlag(asset.flag == .pick ? .none : .pick) }
+        Button(asset.flag == .reject ? "Unreject" : "Reject") { setFlag(asset.flag == .reject ? .none : .reject) }
+    }
+
+    private func setRating(_ rating: Int) {
+        asset.rating = rating
+        persistSidecars(for: asset)
+    }
+
+    private func setFlag(_ flag: FlagState) {
+        asset.flag = flag
+        persistSidecars(for: asset)
     }
 
     /// Draws only for a collapsed-stack entry (`stackCount > 1`) — same "square.stack + count"
@@ -146,7 +257,7 @@ private struct FilmstripThumbnail: View {
 /// thumbnail here only updates its `asset`/`onSelectAsset` values in place instead of tearing down
 /// and rebuilding the whole panel — which is also what previously reset its scroll position to the
 /// top on every single click.
-struct SessionFilmstripView: View {
+struct SessionFilmstripView: View, Equatable {
     let asset: PhotoAsset
     /// Read only for `filmstripItems` — the grid's own scope/filters/sort, precomputed in
     /// `DetailStore.rebuildFilmstripItems`, so the filmstrip always matches what the grid showed.
@@ -156,6 +267,12 @@ struct SessionFilmstripView: View {
     let store: DetailStore
     var onSelectAsset: (PhotoAsset) -> Void
     @Environment(ColorSchemeStore.self) private var uiColors
+
+    /// Same reasoning as `EditorView.==` — `onSelectAsset` is always `ContentView.openEditor`.
+    /// `store`'s list changes still re-render this view through Observation, independently of this.
+    nonisolated static func == (lhs: SessionFilmstripView, rhs: SessionFilmstripView) -> Bool {
+        lhs.asset.persistentModelID == rhs.asset.persistentModelID && lhs.store === rhs.store
+    }
 
     var body: some View {
         VStack(spacing: 0) {

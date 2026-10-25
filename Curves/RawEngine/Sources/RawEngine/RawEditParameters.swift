@@ -2,9 +2,9 @@ import Foundation
 
 /// Native `CIRAWFilter` inputs — applied once, during RAW decode, before any stage's kernel
 /// passes run. Every field is optional — `nil` means "use the filter's as-shot/vendor default for
-/// this image", not zero. Unlike `StageParameters`, there is no per-stage version of these: a RAW
-/// file is only demosaiced once per render, so exposure/white-balance/sharpness can't be stacked
-/// the way the four kernel modules can (see `StageParameters`'s doc comment).
+/// this image", not zero. A RAW file is only demosaiced once per render, so these can't be stacked
+/// the way the kernel modules can (see `StageParameters`'s doc comment) — except exposure, which
+/// also has a post-decode per-stage counterpart (`StageParameters.exposure`).
 public struct RawBaseParameters: Equatable, Sendable {
     public var exposure: Double?
     public var boostAmount: Double?
@@ -69,6 +69,12 @@ public struct RawBaseParameters: Equatable, Sendable {
 /// masking needs the sequential form anyway — a masked stage limits which pixels its pass touches,
 /// which has no meaning as a merged parameter set.
 public struct StageParameters: Equatable, Sendable {
+    /// Per-stage exposure in EV stops (`nil`/0 = no change), applied first in the stage's chain as
+    /// a linear-light multiply by `2^exposure`. Distinct from `RawBaseParameters.exposure` (the
+    /// decode-time `CIRAWFilter` input the Single stage's slider drives): this one runs per stage,
+    /// after decode, so it composes with the stage's mask — a masked stage brightens/darkens only
+    /// the pixels its mask selects.
+    public var exposure: Double?
     /// `nil` means "no dehaze". Applied first, ahead of every creative-grading module — haze
     /// removal is a basic-panel correction, not a grade (see `DehazeParameters`).
     public var dehaze: DehazeParameters?
@@ -105,6 +111,7 @@ public struct StageParameters: Equatable, Sendable {
     public var maskData: Data?
 
     public init(
+        exposure: Double? = nil,
         dehaze: DehazeParameters? = nil,
         filmicRGB: FilmicRGBParameters? = nil,
         agx: AgXParameters? = nil,
@@ -115,6 +122,7 @@ public struct StageParameters: Equatable, Sendable {
         lut3D: LUT3DParameters? = nil,
         maskData: Data? = nil
     ) {
+        self.exposure = exposure
         self.dehaze = dehaze
         self.filmicRGB = filmicRGB
         self.agx = agx
@@ -129,7 +137,7 @@ public struct StageParameters: Equatable, Sendable {
     /// True when this stage contributes no kernel passes at all — the render loop can skip it
     /// entirely rather than running through the no-op checks.
     public var isEmpty: Bool {
-        dehaze == nil && filmicRGB == nil && agx == nil && colorBalanceRGB == nil && colorZones == nil && rgbCurve == nil
+        (exposure ?? 0) == 0 && dehaze == nil && filmicRGB == nil && agx == nil && colorBalanceRGB == nil && colorZones == nil && rgbCurve == nil
             && rgbCurve2 == nil && lut3D == nil
     }
 

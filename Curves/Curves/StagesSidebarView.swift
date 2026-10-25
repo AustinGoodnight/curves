@@ -154,6 +154,16 @@ struct StagesSidebarView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .disabled(activeStages.isEmpty)
+            Section("Copy & Paste") {
+                EditSlotsView(
+                    onCopyAll: { EditClipboard.shared.setClipboard(captureAllEditsClip(asset)) },
+                    onPaste: { paste($0) },
+                    onStoreAllEdits: { EditClipboard.shared.store(captureAllEditsClip(asset), inSlot: $0) },
+                    onStoreSelectedStage: { EditClipboard.shared.store(stageClip(selectedStage), inSlot: $0) },
+                    selectedStageName: stageDisplayName(selectedStage)
+                )
+                .listRowSeparator(.hidden)
+            }
             Section("Info") {
                 VStack(alignment: .leading, spacing: 6) {
                     if !asset.cameraModel.isEmpty {
@@ -210,6 +220,13 @@ struct StagesSidebarView: View {
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(uiColors.sidebarBackground)
+        .background {
+            EditClipboardShortcuts(
+                onCopyAll: { EditClipboard.shared.setClipboard(captureAllEditsClip(asset)) },
+                onPaste: { paste($0) },
+                onStoreAllEdits: { EditClipboard.shared.store(captureAllEditsClip(asset), inSlot: $0) }
+            )
+        }
         .alert("Rename Stage", isPresented: Binding(
             get: { renamingStage != nil },
             set: { if !$0 { renamingStage = nil } }
@@ -389,6 +406,13 @@ struct StagesSidebarView: View {
             if stage.kind == .objectMask {
                 Button("Adjust Object Mask…") { onEditObjectMask(stage) }
             }
+            Button("Copy Stage") { EditClipboard.shared.setClipboard(stageClip(stage)) }
+            Menu("Copy Stage to Slot") {
+                ForEach(EditClipboard.slotNumbers, id: \.self) { slot in
+                    Button("Slot \(slot)") { EditClipboard.shared.store(stageClip(stage), inSlot: slot) }
+                }
+            }
+            Divider()
             Button("Save as Preset…") { beginSavePreset(stage) }
             Button("Save as Default Stage") { saveAsDefaultStage(stage) }
             // Scene/Single are structural (see `Stage`'s doc comment) — never renamed or deleted.
@@ -566,15 +590,22 @@ struct StagesSidebarView: View {
     /// can't actually fail in practice).
     private func savePreset(_ source: PresetSaveRequest.Source, options: SavePresetSheet.Options) {
         let snapshot: StageFieldSnapshot
+        // The photo's decode-time exposure belongs to the Single stage (see `Stage.editExposure`),
+        // so it rides along only when the Single stage is part of what's being saved.
+        let includeExposure: Bool
         switch source {
         case .stage(let stage):
             snapshot = StageFieldSnapshot(capturing: stage)
+            includeExposure = stage.kind == .single
         case .allActiveStages:
             snapshot = StageFieldSnapshot(mergingActiveStages: activeStages)
+            includeExposure = true
         }
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         let preset = Preset(name: options.name, snapshotData: data)
-        preset.captureAssetFields(from: asset, includeWhiteBalance: options.includeWhiteBalance)
+        preset.captureAssetFields(
+            from: asset, includeExposure: includeExposure, includeWhiteBalance: options.includeWhiteBalance
+        )
         if options.keepWithinSession, let session = asset.session {
             preset.sessionID = session.id
             preset.sessionName = session.name
@@ -598,7 +629,7 @@ struct StagesSidebarView: View {
         let snapshot = StageFieldSnapshot(capturing: stage)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         let preset = Preset(name: "Default Stage", snapshotData: data)
-        preset.captureAssetFields(from: asset, includeWhiteBalance: false)
+        preset.captureAssetFields(from: asset, includeExposure: stage.kind == .single, includeWhiteBalance: false)
         preset.isDefault = true
         modelContext.insert(preset)
         PresetBackup.write(context: modelContext)
@@ -606,21 +637,23 @@ struct StagesSidebarView: View {
 
     /// Loads a saved preset onto this photo as a new **custom stage** — never a scene; see
     /// `Preset`'s doc comment. Same blank-slate/stack-ownership rules as `addCustomStage()`, just
-    /// pre-populated from the preset's snapshot instead of starting empty. The preset's exposure
-    /// (and white balance, if it saved one) go straight onto `asset` itself, since those aren't
-    /// per-stage — deleting the new stage later won't undo them.
+    /// pre-populated from the preset's snapshot instead of starting empty. A preset's exposure goes
+    /// into the new stage as its own EV offset (`Stage.editExposure`), so deleting the stage takes
+    /// the exposure with it; white balance (if the preset saved one) still goes straight onto
+    /// `asset`, since that isn't per-stage. The preset's mask, if it was saved from a mask stage,
+    /// comes along unchanged — same as it always did.
     private func applyPreset(_ preset: Preset) {
         guard let snapshot = try? JSONDecoder().decode(StageFieldSnapshot.self, from: preset.snapshotData) else { return }
-        let nextIndex = (asset.customStages.map(\.sortIndex).max() ?? -1) + 1
-        let stage: Stage
-        if let stack = asset.stack {
-            stage = Stage(kind: .custom, name: preset.name, stack: stack, sortIndex: nextIndex)
-        } else {
-            stage = Stage(kind: .custom, name: preset.name, asset: asset, sortIndex: nextIndex)
-        }
+        let stage = makeAppendedStage(kind: .custom, name: preset.name, on: asset)
         snapshot.apply(to: stage)
-        preset.applyAssetFields(to: asset)
+        if preset.includesExposure {
+            // Presets store the source photo's absolute decode-time exposure; as-shot is 0 EV for
+            // `CIRAWFilter`, so the stored value is already the offset.
+            stage.editExposure = combinedExposure(snapshot.editExposure, preset.exposure)
+        }
+        preset.applyWhiteBalance(to: asset)
         modelContext.insert(stage)
+        enableDetailIfNeeded(for: stage, on: asset)
         selectedStage = stage
         refreshAndRender()
     }
@@ -628,22 +661,43 @@ struct StagesSidebarView: View {
     /// `RecentEditsBrowserView`'s row action — same "always append a new custom stage" shape as
     /// `applyPreset(_:)`, just sourced from another live photo's *current* active stack (flattened
     /// via `StageFieldSnapshot(mergingActiveStages:)`, same as "Save All Stages as Preset…") instead
-    /// of a saved `Preset`. No mask data crosses over — see `RecentEditsBrowserView`'s doc comment
-    /// for why a source photo's spatial mask can't meaningfully apply to a different photo.
+    /// of a saved `Preset`, plus that photo's decode-time exposure as the new stage's offset. No
+    /// mask data crosses over — see `RecentEditsBrowserView`'s doc comment for why a source photo's
+    /// spatial mask can't meaningfully apply to a different photo.
     private func applyRecentEdits(from sourceAsset: PhotoAsset) {
         let snapshot = StageFieldSnapshot(mergingActiveStages: activeStageStack(for: sourceAsset))
-        let nextIndex = (asset.customStages.map(\.sortIndex).max() ?? -1) + 1
-        let name = "Copied from \(sourceAsset.fileName)"
-        let stage: Stage
-        if let stack = asset.stack {
-            stage = Stage(kind: .custom, name: name, stack: stack, sortIndex: nextIndex)
-        } else {
-            stage = Stage(kind: .custom, name: name, asset: asset, sortIndex: nextIndex)
-        }
+        let stage = makeAppendedStage(kind: .custom, name: "Copied from \(sourceAsset.fileName)", on: asset)
         snapshot.apply(to: stage)
+        stage.editExposure = combinedExposure(
+            snapshot.editExposure,
+            assetExposureOffset(sourceAsset, defaultExposure: coordinator.renderer.defaultExposure)
+        )
         modelContext.insert(stage)
+        enableDetailIfNeeded(for: stage, on: asset)
         selectedStage = stage
         refreshAndRender()
+    }
+
+    // MARK: - Copy & paste (see `EditClipboard`)
+
+    private func stageClip(_ stage: Stage) -> EditClipEntry {
+        captureStageClip(stage, asset: asset, defaultExposure: coordinator.renderer.defaultExposure)
+    }
+
+    private func stageDisplayName(_ stage: Stage) -> String {
+        switch stage.kind {
+        case .single: "Single"
+        case .scene: "Scene"
+        default: stage.name
+        }
+    }
+
+    /// Structural (a stage is added, or for "All Edits" the custom stages are replaced), so it goes
+    /// through `refreshAndRender()` like every other add/delete here rather than `history`.
+    private func paste(_ entry: EditClipEntry) {
+        selectedStage = pasteEditClip(entry, onto: asset, context: modelContext)
+        refreshAndRender()
+        history.reset(asset: asset, activeStages: activeStages)
     }
 
     private func delete(_ stage: Stage) {

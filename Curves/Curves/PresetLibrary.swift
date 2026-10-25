@@ -5,12 +5,15 @@ import SwiftData
 // MARK: - Asset-level fields (exposure / white balance)
 
 extension Preset {
-    /// Copies `asset`'s exposure (always — every preset carries exposure) and, when
-    /// `includeWhiteBalance` is set, its Temp/Tint and WB bypass switch. See `Preset`'s doc comment
-    /// for why these live on the preset itself rather than inside `snapshotData`.
-    func captureAssetFields(from asset: PhotoAsset, includeWhiteBalance: Bool) {
-        includesExposure = true
-        exposure = asset.editExposure
+    /// Copies `asset`'s decode-time exposure when `includeExposure` is set (a preset saved from the
+    /// Single stage or the whole stack — the Single stage's Exposure slider drives that field, see
+    /// `Stage.editExposure`; a custom/mask stage's own exposure already rides inside
+    /// `snapshotData`) and, when `includeWhiteBalance` is set, its Temp/Tint and WB bypass switch.
+    /// See `Preset`'s doc comment for why these live on the preset itself rather than inside
+    /// `snapshotData`.
+    func captureAssetFields(from asset: PhotoAsset, includeExposure: Bool, includeWhiteBalance: Bool) {
+        includesExposure = includeExposure
+        exposure = includeExposure ? asset.editExposure : nil
         includesWhiteBalance = includeWhiteBalance
         if includeWhiteBalance {
             neutralTemperature = asset.editNeutralTemperature
@@ -19,12 +22,19 @@ extension Preset {
         }
     }
 
-    /// Writes whichever asset-level fields this preset carries onto `asset`. A no-op for presets
-    /// saved before exposure/WB were captured (both flags `false`).
+    /// Writes whichever asset-level fields this preset carries onto `asset` — used only for the
+    /// import-time default preset, which lands on the Single stage, so exposure goes to the asset's
+    /// own decode-time field. (A preset applied in the editor becomes its own stage instead, and
+    /// takes its exposure as that stage's offset — see `StagesSidebarView.applyPreset(_:)`.) A no-op
+    /// for presets saved before exposure/WB were captured (both flags `false`).
     func applyAssetFields(to asset: PhotoAsset) {
         if includesExposure {
             asset.editExposure = exposure
         }
+        applyWhiteBalance(to: asset)
+    }
+
+    func applyWhiteBalance(to asset: PhotoAsset) {
         if includesWhiteBalance {
             asset.editNeutralTemperature = neutralTemperature
             asset.editNeutralTint = neutralTint
@@ -46,6 +56,20 @@ extension Preset {
 ///
 /// Session-scoped presets are backed up like any other — they reference their session by id only
 /// (`Preset.sessionID`), so they outlive the session itself.
+/// Bumped by every `PresetBackup.write(context:)` — and every preset/folder mutation already ends
+/// in one of those, so this is a "presets changed" signal. `PresetBrowserView` keys its fetch on it
+/// instead of holding an `@Query`: an `@Query`-backed body re-ran on *every* editor slider tick
+/// (SwiftData re-fires queries on any model mutation, see docs/PERFORMANCE.md), three times a tick
+/// in practice, even though nothing about presets had changed.
+@MainActor
+@Observable
+final class PresetLibraryChanges {
+    static let shared = PresetLibraryChanges()
+    private(set) var generation = 0
+
+    func bump() { generation += 1 }
+}
+
 enum PresetBackup {
     private struct Entry: Codable {
         var id: UUID
@@ -85,6 +109,7 @@ enum PresetBackup {
     @MainActor
     static func write(context: ModelContext) {
         try? context.save()
+        PresetLibraryChanges.shared.bump()
         let presets = (try? context.fetch(FetchDescriptor<Preset>())) ?? []
         let folders = (try? context.fetch(FetchDescriptor<PresetFolder>())) ?? []
         let file = File(

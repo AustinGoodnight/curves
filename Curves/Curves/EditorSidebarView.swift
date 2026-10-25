@@ -15,8 +15,8 @@ struct EditorSidebarView: View {
     let asset: PhotoAsset
     /// The stage currently selected in `StagesSidebarView` — the four kernel-module controls
     /// below (Color Balance RGB's Contrast, Filmic RGB, RGB Curve) read/write this stage's own
-    /// values, blank-slate per stage. Exposure/Detail stay bound to `asset` directly since
-    /// they're base params shared by the whole composite, not per-stage.
+    /// values, blank-slate per stage. Detail stays bound to `asset` directly since it's a base
+    /// param shared by the whole composite; Exposure is per-stage (see `exposureBinding`).
     let stage: Stage
     /// Cached active stage list, threaded through to `scheduleRender` — see
     /// `EditorView.activeStages`'s doc comment for why this isn't recomputed here.
@@ -91,15 +91,14 @@ struct EditorSidebarView: View {
                 // splitting it.
                 // Histogram / Waveform / Vectorscope / Zones, one at a time — see `PhotoDataPanel`.
                 PhotoDataPanel(coordinator: coordinator)
-                // Exposure (native `CIRAWFilter` input, asset-level) and Contrast (a Color
-                // Balance RGB field, per-stage) sit together despite coming from different params —
-                // both are basic tone controls.
+                // Exposure (per stage — see `exposureBinding`) and Contrast (a Color Balance RGB
+                // field, per-stage) sit together as the basic tone controls.
                 section(nil) {
                     // `trackStyle: .hairline, thumbShape: .diamond` — the "Hairline · Diamond"
                     // style picked from the comparison row below, now live on the real controls.
                     slider(
                         "Exposure", value: exposureBinding,
-                        range: -4...4, resetValue: coordinator.renderer.defaultExposure,
+                        range: -4...4, resetValue: exposureResetValue,
                         ticks: [-4, -3, -2, -1, 0, 1, 2, 3, 4], trackStyle: .hairline, thumbShape: .diamond
                     )
                     // Contrast's "Ramp Mapping" visualization (from the Developer Mode comparison in
@@ -119,18 +118,18 @@ struct EditorSidebarView: View {
                         styleOption("A · Clip-Warning Ends") {
                             ExposureClipEndsSlider(
                                 value: exposureBinding, range: -4...4,
-                                resetValue: coordinator.renderer.defaultExposure, stats: coordinator.toneStats
+                                resetValue: exposureResetValue, stats: coordinator.toneStats
                             )
                         }
                         styleOption("B · Histogram Track") {
                             ExposureHistogramTrack(
-                                value: exposureBinding, range: -4...4, resetValue: coordinator.renderer.defaultExposure,
+                                value: exposureBinding, range: -4...4, resetValue: exposureResetValue,
                                 histogram: coordinator.luminanceHistogram, stats: coordinator.toneStats
                             )
                         }
                         styleOption("C · Scrub + Sparkline") {
                             ExposureScrubSparkline(
-                                value: exposureBinding, range: -4...4, resetValue: coordinator.renderer.defaultExposure,
+                                value: exposureBinding, range: -4...4, resetValue: exposureResetValue,
                                 histogram: coordinator.luminanceHistogram, stats: coordinator.toneStats
                             )
                         }
@@ -662,8 +661,17 @@ struct EditorSidebarView: View {
         )
     }
 
+    /// Per stage: the Single stage drives the asset's decode-time `CIRAWFilter` exposure (absolute,
+    /// resetting to the as-shot default); every other stage drives its own post-decode EV offset
+    /// (`Stage.editExposure`, resetting to 0) — see that field's doc comment for why the split.
     private var exposureBinding: Binding<Double> {
-        bind(\.editExposure, fallback: coordinator.renderer.defaultExposure)
+        stage.kind == .single
+            ? bind(\.editExposure, fallback: coordinator.renderer.defaultExposure)
+            : stageBind(\.editExposure, fallback: 0)
+    }
+
+    private var exposureResetValue: Double {
+        stage.kind == .single ? coordinator.renderer.defaultExposure : 0
     }
 
     private var contrastBinding: Binding<Double> {

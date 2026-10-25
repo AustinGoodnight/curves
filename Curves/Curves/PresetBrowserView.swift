@@ -4,13 +4,13 @@ import PhotoCatalog
 
 /// The reusable-preset library, listed below the Stages edit tree in `StagesSidebarView`. A genuine
 /// separate `View` type (not inline in `StagesSidebarView.body`) — same isolation reasoning as
-/// `FilmSimulationPicker`: this is the one place with its own `@Query`, and SwiftData's broad
-/// change-tracking means saving/renaming/deleting *any* `Preset` is enough to re-invoke a `body`
-/// that reads the query, so scoping that to this small section keeps it from also re-diffing the
-/// stage list, Versions, and History sections above it.
+/// `FilmSimulationPicker`. Fetches its lists itself, re-fetching only when
+/// `PresetLibraryChanges.generation` moves, rather than holding an `@Query`: SwiftData re-fires an
+/// `@Query` on *any* model mutation, so the old query-backed body re-ran on every editor slider
+/// tick even though no preset had changed.
 ///
 /// Shows every global preset plus any "Keep Within Session" presets saved for the open photo's
-/// session (`sessionID`) — presets scoped to other sessions are filtered out in the `@Query`
+/// session (`sessionID`) — presets scoped to other sessions are filtered out in the fetch
 /// predicate itself. Global presets are grouped by `PresetFolder`; folders are created and
 /// presets filed into them from Settings > Presets (`PresetManagerView`). Grouping here is done in
 /// `body` directly: it's a pass over the (small, user-curated) preset list, never over
@@ -21,8 +21,9 @@ import PhotoCatalog
 struct PresetBrowserView: View {
     var onApply: (Preset) -> Void
 
-    @Query private var presets: [Preset]
-    @Query(sort: \PresetFolder.name) private var folders: [PresetFolder]
+    let sessionID: UUID?
+    @State private var presets: [Preset] = []
+    @State private var folders: [PresetFolder] = []
     @Environment(\.modelContext) private var modelContext
 
     @State private var renamingPreset: Preset?
@@ -30,14 +31,25 @@ struct PresetBrowserView: View {
 
     init(sessionID: UUID?, onApply: @escaping (Preset) -> Void) {
         self.onApply = onApply
+        self.sessionID = sessionID
+    }
+
+    private func reload() {
         let sessionID = sessionID
-        _presets = Query(
-            filter: #Predicate<Preset> { $0.sessionID == nil || $0.sessionID == sessionID },
-            sort: \Preset.name
+        let presetDescriptor = FetchDescriptor<Preset>(
+            predicate: #Predicate { $0.sessionID == nil || $0.sessionID == sessionID },
+            sortBy: [SortDescriptor(\.name)]
         )
+        presets = (try? modelContext.fetch(presetDescriptor)) ?? []
+        folders = (try? modelContext.fetch(FetchDescriptor<PresetFolder>(sortBy: [SortDescriptor(\.name)]))) ?? []
     }
 
     var body: some View {
+        // A preset deleted elsewhere (Settings' preset manager) bumps the generation, which re-runs
+        // this body one pass *before* `.task` re-fetches — skip the deleted rows for that pass
+        // rather than reading fields off a deleted model.
+        let presets = presets.filter { !$0.isDeleted && $0.modelContext != nil }
+        let folders = folders.filter { !$0.isDeleted && $0.modelContext != nil }
         Group {
             if presets.isEmpty {
                 Text("No Presets Saved")
@@ -68,6 +80,7 @@ struct PresetBrowserView: View {
                 ForEach(globalPresets.filter { $0.folder == nil }) { row(for: $0) }
             }
         }
+        .task(id: PresetLibraryChanges.shared.generation) { reload() }
         .alert("Rename Preset", isPresented: Binding(
             get: { renamingPreset != nil },
             set: { if !$0 { renamingPreset = nil } }
@@ -114,6 +127,7 @@ struct PresetBrowserView: View {
             }
             Button("Rename…") { beginRename(preset) }
             Button("Delete", role: .destructive) {
+                presets.removeAll { $0.id == preset.id }
                 modelContext.delete(preset)
                 PresetBackup.write(context: modelContext)
             }

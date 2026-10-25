@@ -7,6 +7,7 @@ import SwiftData
 /// `Equatable`) and `AssetVersionSnapshot` (persisted named versions, hence `Codable`). Field list
 /// mirrors `Stage.swift` exactly; keep the two in sync when a module gains/loses a field.
 struct StageFieldSnapshot: Codable, Equatable, Sendable {
+    var editExposure: Double?
     var editDehazeAmount: Double?
 
     var editFilmicEnabled: Bool
@@ -28,6 +29,13 @@ struct StageFieldSnapshot: Codable, Equatable, Sendable {
     var editAgXHueMix: Double?
 
     var editColorBalanceEnabled: Bool
+    /// The Color Wheels / Balance sub-group switches (see `Stage.editColorWheelsEnabled`).
+    /// Optional only so snapshots encoded before these were captured still decode — and those
+    /// predate a real bug: without these, a preset/paste/undo restored the wheel and Chroma/
+    /// Vibrance/Saturation *values* with both switches left `false`, so the stage showed up but
+    /// rendered with no color effect. `nil` on apply is inferred from whether the group has values.
+    var editColorWheelsEnabled: Bool?
+    var editBalanceEnabled: Bool?
     var editColorBalanceGlobalY: Double?
     var editColorBalanceGlobalC: Double?
     var editColorBalanceGlobalH: Double?
@@ -83,6 +91,7 @@ struct StageFieldSnapshot: Codable, Equatable, Sendable {
     var colorRangeInverted: Bool?
 
     init(capturing stage: Stage) {
+        editExposure = stage.editExposure
         editDehazeAmount = stage.editDehazeAmount
 
         editFilmicEnabled = stage.editFilmicEnabled
@@ -104,6 +113,8 @@ struct StageFieldSnapshot: Codable, Equatable, Sendable {
         editAgXHueMix = stage.editAgXHueMix
 
         editColorBalanceEnabled = stage.editColorBalanceEnabled
+        editColorWheelsEnabled = stage.editColorWheelsEnabled
+        editBalanceEnabled = stage.editBalanceEnabled
         editColorBalanceGlobalY = stage.editColorBalanceGlobalY
         editColorBalanceGlobalC = stage.editColorBalanceGlobalC
         editColorBalanceGlobalH = stage.editColorBalanceGlobalH
@@ -160,6 +171,7 @@ struct StageFieldSnapshot: Codable, Equatable, Sendable {
     }
 
     func apply(to stage: Stage) {
+        stage.editExposure = editExposure
         stage.editDehazeAmount = editDehazeAmount
 
         stage.editFilmicEnabled = editFilmicEnabled
@@ -234,6 +246,10 @@ struct StageFieldSnapshot: Codable, Equatable, Sendable {
         stage.colorRangeThreshold = colorRangeThreshold
         stage.colorRangeFeather = colorRangeFeather
         stage.colorRangeInverted = colorRangeInverted
+
+        // After every value above is written, so the inference for an older snapshot sees them.
+        stage.editColorWheelsEnabled = editColorWheelsEnabled ?? colorWheelsHasAdjustments(stage)
+        stage.editBalanceEnabled = editBalanceEnabled ?? balanceGroupHasAdjustments(stage)
     }
 }
 
@@ -248,101 +264,149 @@ extension StageFieldSnapshot {
         descriptor.fetchLimit = 1
         guard let preset = try? context.fetch(descriptor).first,
               let snapshot = try? JSONDecoder().decode(StageFieldSnapshot.self, from: preset.snapshotData) else { return }
-        snapshot.apply(to: asset.singleStage)
+        var stageFields = snapshot
+        stageFields.editExposure = nil
+        stageFields.apply(to: asset.singleStage)
         preset.applyAssetFields(to: asset)
+        // The Single stage's exposure lives on the asset (see `Stage.editExposure`'s doc comment),
+        // so a default saved from a stage with its own exposure offset folds it in there instead —
+        // as-shot exposure is 0 EV for `CIRAWFilter`, so the offset adds on directly.
+        if let offset = snapshot.editExposure {
+            asset.editExposure = (asset.editExposure ?? 0) + offset
+        }
     }
 
     /// Approximates "the combined look of every active stage" as a single flat snapshot, for the
-    /// "Save All Stages as Preset" action (`StagesSidebarView.savePreset()`). This is **not** a
-    /// mathematically exact flatten of the composited kernel stack — that's not generally possible,
-    /// since curves/zones/LUTs don't compose by simple field overwrite — it's a practical
-    /// approximation: walk `stages` in their actual composite order (scene, then single, then
-    /// customs by `sortIndex` — see `activeStageStack(for:)`) and, per field, let the topmost stage
-    /// that actually set a value win. The per-module "Enabled" bypass flags are ANDed instead of
-    /// overridden, so a module any stage in the stack explicitly turned off stays off in the merged
-    /// preset, rather than a later, untouched stage's default `true` silently reviving it.
-    /// `maskData` (and the gradient geometry that can accompany it) is dropped entirely — masks are
-    /// spatial and stage-specific, so carrying one over from an arbitrary stage in the merge would
-    /// misapply it; a merged preset always covers the whole image. `stages` must be non-empty
-    /// (callers gate the triggering button on that).
+    /// "Save All Stages as Preset" action (`StagesSidebarView.savePreset()`) and "Copy from Recent".
+    /// This is **not** a mathematically exact flatten of the composited kernel stack — that's not
+    /// generally possible, since curves/zones/LUTs don't compose by simple field overwrite — it's a
+    /// practical approximation: walk `stages` in their actual composite order (scene, then single,
+    /// then customs by `sortIndex` — see `activeStageStack(for:)`) and, per module, let the topmost
+    /// stage where that module is actually *on* win its fields. A module's switch in the result is
+    /// on if any stage contributed to it. Bypassed modules contribute nothing — their stored values
+    /// aren't rendered, so they shouldn't leak into the merge either.
+    ///
+    /// (This used to AND the switches together instead, on the assumption that an untouched stage's
+    /// switch reads `true`. It reads `false` — every module switch is auto-managed and off until the
+    /// module has values — so any module set on only *some* of the stages came out bypassed, and a
+    /// preset saved from more than one stage could apply with no visible effect at all.)
+    ///
+    /// Exposure is additive in stops, so it's summed rather than overwritten. `maskData` (and the
+    /// gradient/color-range geometry that accompanies it) is dropped entirely — masks are spatial
+    /// and stage-specific, so carrying one over from an arbitrary stage in the merge would misapply
+    /// it; a merged snapshot always covers the whole image. `stages` must be non-empty (callers gate
+    /// the triggering button on that).
     init(mergingActiveStages stages: [Stage]) {
         precondition(!stages.isEmpty, "mergingActiveStages requires at least one stage")
-        var result = StageFieldSnapshot(capturing: stages[0])
-        for stage in stages.dropFirst() {
+        var result = StageFieldSnapshot(capturing: Stage(kind: .custom, name: ""))
+        var exposure = 0.0
+        for stage in stages {
             let next = StageFieldSnapshot(capturing: stage)
+            exposure += next.editExposure ?? 0
             result.editDehazeAmount = next.editDehazeAmount ?? result.editDehazeAmount
 
-            result.editFilmicEnabled = result.editFilmicEnabled && next.editFilmicEnabled
-            result.editFilmicWhitePointSource = next.editFilmicWhitePointSource ?? result.editFilmicWhitePointSource
-            result.editFilmicBlackPointSource = next.editFilmicBlackPointSource ?? result.editFilmicBlackPointSource
-            result.editFilmicContrast = next.editFilmicContrast ?? result.editFilmicContrast
-            result.editFilmicLatitude = next.editFilmicLatitude ?? result.editFilmicLatitude
-            result.editFilmicSaturation = next.editFilmicSaturation ?? result.editFilmicSaturation
-            result.editFilmicBalance = next.editFilmicBalance ?? result.editFilmicBalance
+            // Filmic and AgX share one pipeline slot — whichever the topmost contributing stage
+            // uses wins, and the other is switched off so the two never both end up enabled.
+            if next.editFilmicEnabled {
+                result.editFilmicEnabled = true
+                result.editAgXEnabled = false
+                result.editFilmicWhitePointSource = next.editFilmicWhitePointSource ?? result.editFilmicWhitePointSource
+                result.editFilmicBlackPointSource = next.editFilmicBlackPointSource ?? result.editFilmicBlackPointSource
+                result.editFilmicContrast = next.editFilmicContrast ?? result.editFilmicContrast
+                result.editFilmicLatitude = next.editFilmicLatitude ?? result.editFilmicLatitude
+                result.editFilmicBalance = next.editFilmicBalance ?? result.editFilmicBalance
+            }
+            if next.editAgXEnabled {
+                result.editAgXEnabled = true
+                result.editFilmicEnabled = false
+                result.editAgXWhitePointSource = next.editAgXWhitePointSource ?? result.editAgXWhitePointSource
+                result.editAgXBlackPointSource = next.editAgXBlackPointSource ?? result.editAgXBlackPointSource
+                result.editAgXContrast = next.editAgXContrast ?? result.editAgXContrast
+                result.editAgXSlope = next.editAgXSlope ?? result.editAgXSlope
+                result.editAgXLift = next.editAgXLift ?? result.editAgXLift
+                result.editAgXBrightness = next.editAgXBrightness ?? result.editAgXBrightness
+                result.editAgXSaturation = next.editAgXSaturation ?? result.editAgXSaturation
+                result.editAgXHueMix = next.editAgXHueMix ?? result.editAgXHueMix
+            }
 
-            result.editAgXEnabled = result.editAgXEnabled && next.editAgXEnabled
-            result.editAgXWhitePointSource = next.editAgXWhitePointSource ?? result.editAgXWhitePointSource
-            result.editAgXBlackPointSource = next.editAgXBlackPointSource ?? result.editAgXBlackPointSource
-            result.editAgXContrast = next.editAgXContrast ?? result.editAgXContrast
-            result.editAgXSlope = next.editAgXSlope ?? result.editAgXSlope
-            result.editAgXLift = next.editAgXLift ?? result.editAgXLift
-            result.editAgXBrightness = next.editAgXBrightness ?? result.editAgXBrightness
-            result.editAgXSaturation = next.editAgXSaturation ?? result.editAgXSaturation
-            result.editAgXHueMix = next.editAgXHueMix ?? result.editAgXHueMix
+            if next.editColorBalanceEnabled {
+                result.editColorBalanceEnabled = true
+                result.editColorBalanceContrast = next.editColorBalanceContrast ?? result.editColorBalanceContrast
+                if stage.editColorWheelsEnabled {
+                    result.editColorWheelsEnabled = true
+                    result.editColorBalanceGlobalY = next.editColorBalanceGlobalY ?? result.editColorBalanceGlobalY
+                    result.editColorBalanceGlobalC = next.editColorBalanceGlobalC ?? result.editColorBalanceGlobalC
+                    result.editColorBalanceGlobalH = next.editColorBalanceGlobalH ?? result.editColorBalanceGlobalH
+                    result.editColorBalanceShadowsY = next.editColorBalanceShadowsY ?? result.editColorBalanceShadowsY
+                    result.editColorBalanceShadowsC = next.editColorBalanceShadowsC ?? result.editColorBalanceShadowsC
+                    result.editColorBalanceShadowsH = next.editColorBalanceShadowsH ?? result.editColorBalanceShadowsH
+                    result.editColorBalanceMidtonesY = next.editColorBalanceMidtonesY ?? result.editColorBalanceMidtonesY
+                    result.editColorBalanceMidtonesC = next.editColorBalanceMidtonesC ?? result.editColorBalanceMidtonesC
+                    result.editColorBalanceMidtonesH = next.editColorBalanceMidtonesH ?? result.editColorBalanceMidtonesH
+                    result.editColorBalanceHighlightsY = next.editColorBalanceHighlightsY ?? result.editColorBalanceHighlightsY
+                    result.editColorBalanceHighlightsC = next.editColorBalanceHighlightsC ?? result.editColorBalanceHighlightsC
+                    result.editColorBalanceHighlightsH = next.editColorBalanceHighlightsH ?? result.editColorBalanceHighlightsH
+                    result.editColorBalanceGlobalOff = next.editColorBalanceGlobalOff ?? result.editColorBalanceGlobalOff
+                    result.editColorBalanceShadowsOff = next.editColorBalanceShadowsOff ?? result.editColorBalanceShadowsOff
+                    result.editColorBalanceMidtonesOff = next.editColorBalanceMidtonesOff ?? result.editColorBalanceMidtonesOff
+                    result.editColorBalanceHighlightsOff = next.editColorBalanceHighlightsOff ?? result.editColorBalanceHighlightsOff
+                }
+                if stage.editBalanceEnabled {
+                    result.editBalanceEnabled = true
+                    result.editColorBalanceVibrance = next.editColorBalanceVibrance ?? result.editColorBalanceVibrance
+                    result.editColorBalanceChromaGlobal = next.editColorBalanceChromaGlobal ?? result.editColorBalanceChromaGlobal
+                    // Filmic's Saturation is gated by the Balance group, not Filmic's own switch —
+                    // see `Stage.editFilmicSaturation`'s doc comment.
+                    result.editFilmicSaturation = next.editFilmicSaturation ?? result.editFilmicSaturation
+                }
+            }
 
-            result.editColorBalanceEnabled = result.editColorBalanceEnabled && next.editColorBalanceEnabled
-            result.editColorBalanceGlobalY = next.editColorBalanceGlobalY ?? result.editColorBalanceGlobalY
-            result.editColorBalanceGlobalC = next.editColorBalanceGlobalC ?? result.editColorBalanceGlobalC
-            result.editColorBalanceGlobalH = next.editColorBalanceGlobalH ?? result.editColorBalanceGlobalH
-            result.editColorBalanceShadowsY = next.editColorBalanceShadowsY ?? result.editColorBalanceShadowsY
-            result.editColorBalanceShadowsC = next.editColorBalanceShadowsC ?? result.editColorBalanceShadowsC
-            result.editColorBalanceShadowsH = next.editColorBalanceShadowsH ?? result.editColorBalanceShadowsH
-            result.editColorBalanceMidtonesY = next.editColorBalanceMidtonesY ?? result.editColorBalanceMidtonesY
-            result.editColorBalanceMidtonesC = next.editColorBalanceMidtonesC ?? result.editColorBalanceMidtonesC
-            result.editColorBalanceMidtonesH = next.editColorBalanceMidtonesH ?? result.editColorBalanceMidtonesH
-            result.editColorBalanceHighlightsY = next.editColorBalanceHighlightsY ?? result.editColorBalanceHighlightsY
-            result.editColorBalanceHighlightsC = next.editColorBalanceHighlightsC ?? result.editColorBalanceHighlightsC
-            result.editColorBalanceHighlightsH = next.editColorBalanceHighlightsH ?? result.editColorBalanceHighlightsH
-            result.editColorBalanceGlobalOff = next.editColorBalanceGlobalOff ?? result.editColorBalanceGlobalOff
-            result.editColorBalanceShadowsOff = next.editColorBalanceShadowsOff ?? result.editColorBalanceShadowsOff
-            result.editColorBalanceMidtonesOff = next.editColorBalanceMidtonesOff ?? result.editColorBalanceMidtonesOff
-            result.editColorBalanceHighlightsOff = next.editColorBalanceHighlightsOff ?? result.editColorBalanceHighlightsOff
-            result.editColorBalanceContrast = next.editColorBalanceContrast ?? result.editColorBalanceContrast
-            result.editColorBalanceVibrance = next.editColorBalanceVibrance ?? result.editColorBalanceVibrance
-            result.editColorBalanceChromaGlobal = next.editColorBalanceChromaGlobal ?? result.editColorBalanceChromaGlobal
+            if next.editRGBCurveEnabled {
+                result.editRGBCurveEnabled = true
+                result.editRGBCurvePoints = next.editRGBCurvePoints ?? result.editRGBCurvePoints
+                result.editRGBCurvePreserveColors = next.editRGBCurvePreserveColors ?? result.editRGBCurvePreserveColors
+                result.editRGBCurveBlackLift = next.editRGBCurveBlackLift ?? result.editRGBCurveBlackLift
+                result.editRGBCurve2Points = next.editRGBCurve2Points ?? result.editRGBCurve2Points
+            }
 
-            result.editRGBCurveEnabled = result.editRGBCurveEnabled && next.editRGBCurveEnabled
-            result.editRGBCurvePoints = next.editRGBCurvePoints ?? result.editRGBCurvePoints
-            result.editRGBCurvePreserveColors = next.editRGBCurvePreserveColors ?? result.editRGBCurvePreserveColors
-            result.editRGBCurveBlackLift = next.editRGBCurveBlackLift ?? result.editRGBCurveBlackLift
-            result.editRGBCurve2Points = next.editRGBCurve2Points ?? result.editRGBCurve2Points
+            if next.editColorZonesEnabled {
+                result.editColorZonesEnabled = true
+                result.editColorZonesLightnessPoints = next.editColorZonesLightnessPoints ?? result.editColorZonesLightnessPoints
+                result.editColorZonesChromaPoints = next.editColorZonesChromaPoints ?? result.editColorZonesChromaPoints
+                result.editColorZonesHuePoints = next.editColorZonesHuePoints ?? result.editColorZonesHuePoints
+            }
 
-            result.editColorZonesEnabled = result.editColorZonesEnabled && next.editColorZonesEnabled
-            result.editColorZonesLightnessPoints = next.editColorZonesLightnessPoints ?? result.editColorZonesLightnessPoints
-            result.editColorZonesChromaPoints = next.editColorZonesChromaPoints ?? result.editColorZonesChromaPoints
-            result.editColorZonesHuePoints = next.editColorZonesHuePoints ?? result.editColorZonesHuePoints
-
-            result.editLUT3DEnabled = result.editLUT3DEnabled && next.editLUT3DEnabled
-            result.lut3DData = next.lut3DData ?? result.lut3DData
-            result.lut3DSize = next.lut3DSize ?? result.lut3DSize
-            result.lut3DTitle = next.lut3DTitle ?? result.lut3DTitle
-            result.lut3DIntensity = next.lut3DIntensity ?? result.lut3DIntensity
+            if next.editLUT3DEnabled, next.lut3DData != nil {
+                result.editLUT3DEnabled = true
+                result.lut3DData = next.lut3DData
+                result.lut3DSize = next.lut3DSize
+                result.lut3DTitle = next.lut3DTitle
+                result.lut3DIntensity = next.lut3DIntensity
+            }
         }
-        result.maskData = nil
-        result.gradientStartX = nil
-        result.gradientStartY = nil
-        result.gradientEndX = nil
-        result.gradientEndY = nil
-        result.gradientRadius = nil
-        result.gradientFeather = nil
-        result.gradientInverted = nil
-        result.colorRangeRed = nil
-        result.colorRangeGreen = nil
-        result.colorRangeBlue = nil
-        result.colorRangeThreshold = nil
-        result.colorRangeFeather = nil
-        result.colorRangeInverted = nil
+        result.editExposure = exposure == 0 ? nil : exposure
         self = result
+    }
+
+    /// This snapshot minus its mask and the mask's live-reedit geometry — for pastes/presets
+    /// landing on a stage that has no mask of its own to pair them with.
+    func withoutMask() -> StageFieldSnapshot {
+        var copy = self
+        copy.maskData = nil
+        copy.gradientStartX = nil
+        copy.gradientStartY = nil
+        copy.gradientEndX = nil
+        copy.gradientEndY = nil
+        copy.gradientRadius = nil
+        copy.gradientFeather = nil
+        copy.gradientInverted = nil
+        copy.colorRangeRed = nil
+        copy.colorRangeGreen = nil
+        copy.colorRangeBlue = nil
+        copy.colorRangeThreshold = nil
+        copy.colorRangeFeather = nil
+        copy.colorRangeInverted = nil
+        return copy
     }
 
     /// Which modules differ between `self` and `other` — used only for `EditHistory`'s
@@ -350,6 +414,9 @@ extension StageFieldSnapshot {
     /// what to restore.
     func changedModules(from other: StageFieldSnapshot) -> Set<String> {
         var changed: Set<String> = []
+        if editExposure != other.editExposure {
+            changed.insert("Exposure")
+        }
         if editDehazeAmount != other.editDehazeAmount {
             changed.insert("Dehaze")
         }
@@ -367,6 +434,7 @@ extension StageFieldSnapshot {
             changed.insert("AgX")
         }
         if editColorBalanceEnabled != other.editColorBalanceEnabled
+            || editColorWheelsEnabled != other.editColorWheelsEnabled || editBalanceEnabled != other.editBalanceEnabled
             || editColorBalanceGlobalY != other.editColorBalanceGlobalY || editColorBalanceGlobalC != other.editColorBalanceGlobalC
             || editColorBalanceGlobalH != other.editColorBalanceGlobalH || editColorBalanceShadowsY != other.editColorBalanceShadowsY
             || editColorBalanceShadowsC != other.editColorBalanceShadowsC || editColorBalanceShadowsH != other.editColorBalanceShadowsH

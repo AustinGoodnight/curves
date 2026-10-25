@@ -34,6 +34,10 @@ struct ColorWheelControl: View {
     var onChange: () -> Void = {}
 
     @State private var previousPuckLocation: CGPoint? = nil
+    /// Where on the puck the drag grabbed it (center-relative), so grabbing it a few points off
+    /// center doesn't snap the puck — and the hue/chroma — to the pointer on mouse-down. Zero for a
+    /// click elsewhere on the wheel, which still jumps the puck there.
+    @State private var puckGrabOffset: CGSize = .zero
     @State private var previousArcTheta: Double? = nil
     @Environment(ColorSchemeStore.self) private var uiColors
     private let fineFactor: CGFloat = 0.2
@@ -307,6 +311,14 @@ struct ColorWheelControl: View {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 let center = CGPoint(x: diameter / 2, y: diameter / 2)
+                if previousPuckLocation == nil {
+                    let offset = CGSize(
+                        width: puckOffset.width - (value.startLocation.x - center.x),
+                        height: puckOffset.height - (value.startLocation.y - center.y)
+                    )
+                    let grabbedPuck = (offset.width * offset.width + offset.height * offset.height).squareRoot() <= puckDiameter / 2 + 4
+                    puckGrabOffset = grabbedPuck ? offset : .zero
+                }
 
                 if NSEvent.modifierFlags.contains(.shift), let previousPuckLocation {
                     // `puckOffset` is the puck's current cartesian position (center-relative);
@@ -318,7 +330,10 @@ struct ColorWheelControl: View {
                     )
                     applyPuckPosition(CGSize(width: current.width + delta.width, height: current.height + delta.height))
                 } else {
-                    applyPuckPosition(CGSize(width: value.location.x - center.x, height: value.location.y - center.y))
+                    applyPuckPosition(CGSize(
+                        width: value.location.x - center.x + puckGrabOffset.width,
+                        height: value.location.y - center.y + puckGrabOffset.height
+                    ))
                 }
                 previousPuckLocation = value.location
                 reenable()

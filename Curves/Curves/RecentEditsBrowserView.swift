@@ -5,11 +5,9 @@ import PhotoCatalog
 /// The "Copy from Recent" list, below "Stack"/"Presets" in `StagesSidebarView` — lets you pull
 /// another photo's current edit onto this one without having to save it as a named `Preset` first.
 /// A genuine separate `View` type (not inline in `StagesSidebarView.body`), same isolation reasoning
-/// as `PresetBrowserView`/`FilmSimulationPicker`: this is the one place with its own `@Query`, and
-/// SwiftData's broad change-tracking means opening *any* photo in the editor (which touches
-/// `lastEditedDate`) is enough to re-invoke a `body` that reads the query, so scoping that to this
-/// small section keeps it from also re-diffing the stage list, Versions, and History sections above
-/// it.
+/// as `PresetBrowserView`/`FilmSimulationPicker`: it does its own fetch (see `recentlyOpened`), and
+/// keeping that here keeps it from also re-diffing the stage list, Versions, and History sections
+/// above it.
 ///
 /// Applying a row (tapping it) always adds a new **custom stage** to the currently-open photo, the
 /// same "never overwrite, always append" shape `StagesSidebarView.applyPreset(_:)` uses — see that
@@ -21,20 +19,27 @@ struct RecentEditsBrowserView: View {
     let currentAssetID: UUID
     var onApply: (PhotoAsset) -> Void
 
-    /// `fetchLimit` set higher than the `prefix` below keeps applying — the current photo itself is
-    /// usually the most-recently-opened, so it's expected to occupy one of these slots before being
-    /// filtered out in `body`.
-    @Query private var recentlyOpened: [PhotoAsset]
+    /// Fetched once per opened photo (`.task(id: currentAssetID)`) rather than held as an `@Query`:
+    /// SwiftData re-fires an `@Query` on *any* model mutation, so a query-backed body re-ran on
+    /// every editor slider tick. The list only needs to change when a different photo is opened —
+    /// which is also the only time `lastEditedDate` moves. `fetchLimit` set higher than the
+    /// `prefix` below keeps applying — the current photo itself is usually the most-recently-
+    /// opened, so it's expected to occupy one of these slots before being filtered out.
+    @State private var recentlyOpened: [PhotoAsset] = []
+    @Environment(\.modelContext) private var modelContext
 
     init(currentAssetID: UUID, onApply: @escaping (PhotoAsset) -> Void) {
         self.currentAssetID = currentAssetID
         self.onApply = onApply
+    }
+
+    private func reload() {
         var descriptor = FetchDescriptor<PhotoAsset>(
             predicate: #Predicate { $0.lastEditedDate != nil },
             sortBy: [SortDescriptor(\.lastEditedDate, order: .reverse)]
         )
         descriptor.fetchLimit = 12
-        _recentlyOpened = Query(descriptor)
+        recentlyOpened = (try? modelContext.fetch(descriptor)) ?? []
     }
 
     private var rows: [PhotoAsset] {
@@ -66,5 +71,6 @@ struct RecentEditsBrowserView: View {
                 }
             }
         }
+        .task(id: currentAssetID) { reload() }
     }
 }

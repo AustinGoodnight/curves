@@ -51,6 +51,9 @@ struct MinimalSlider: View {
     }
 
     @State private var previousDragX: CGFloat? = nil
+    /// Where inside the thumb the drag grabbed it, so the thumb doesn't jump its own center to the
+    /// pointer on mouse-down — 0 for a click on the bare track, which still jumps there.
+    @State private var grabOffset: CGFloat = 0
     @Environment(ColorSchemeStore.self) private var uiColors
 
     // 24, not 18 — this is the track's actual visible size from before the thumb/fill rework
@@ -63,6 +66,8 @@ struct MinimalSlider: View {
     // before, but with a bit more presence than a flat white disc: see `thumbFill`/`thumbRim`.
     private let thumbDiameter: CGFloat = 14
     private let fineFactor: CGFloat = 0.2
+    /// A little larger than the thumb itself, so a grab near its edge still counts as grabbing it.
+    private let thumbGrabRadius: CGFloat = 10
 
     var body: some View {
         GeometryReader { geo in
@@ -81,12 +86,17 @@ struct MinimalSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
+                        if previousDragX == nil {
+                            let thumbX = fraction(for: value) * width
+                            let offset = thumbX - drag.startLocation.x
+                            grabOffset = abs(offset) <= thumbGrabRadius ? offset : 0
+                        }
                         if NSEvent.modifierFlags.contains(.shift), let previousDragX {
                             let deltaFraction = ((drag.location.x - previousDragX) / width) * fineFactor
                             let newFraction = min(max(fraction(for: value) + deltaFraction, 0), 1)
                             value = range.lowerBound + Double(newFraction) * (range.upperBound - range.lowerBound)
                         } else {
-                            let f = min(max(drag.location.x / width, 0), 1)
+                            let f = min(max((drag.location.x + grabOffset) / width, 0), 1)
                             value = range.lowerBound + Double(f) * (range.upperBound - range.lowerBound)
                         }
                         previousDragX = drag.location.x

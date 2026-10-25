@@ -193,3 +193,29 @@ the closure actually executes (e.g. a button's action, not its construction). If
 looks exactly like this keeps recurring no matter how much `.equatable()`/state-extraction gets
 applied, stop and grep every call site in the suspect `body` for a `@Query` property passed as a
 bare value — that's a stronger signal than another round of Observation-framework theorizing.
+
+## Known performance trap: per-tick work while dragging an editor control
+
+Symptom: dragging a slider/fader/wheel feels laggy and the thumb "skips" — mouse events pile up
+behind main-thread work, then the thumb jumps to wherever the pointer got to. Everything a drag
+does runs once per mouse-move event, so anything that's merely "a few ms" adds up. Three causes
+found together (fixed in `control-responsiveness`):
+
+1. **`LensCorrectionDatabase.profile(...)` ran on every tick.** `scheduleRender` →
+   `rawBaseParameters(for:)` → `lensCorrectionParameters(for:)` did a linear scan with string
+   normalization over ~1500 lenses, on the main thread, for every slider tick. **Fix:** results
+   memoized per EXIF tuple inside the database. Rule: anything reachable from `scheduleRender`
+   runs per tick — keep it O(stages), never O(library) or O(database).
+2. **`EditorView.body` read `coordinator.previewImage`.** Every finished draft render (several
+   per second mid-drag) re-ran `EditorView.body`, which rebuilt `StagesSidebarView`,
+   `EditorSidebarView`, and `ColorBalanceBarView` — their closure/binding inputs can't be proven
+   unchanged, so all three re-diffed per render. **Fix:** the image-pane branch is wrapped in
+   `ObservationScope { ... }` so those reads register on that small view instead.
+3. **Histograms/scopes republished after every draft render.** Seven observed properties, read by
+   several views including straight from `EditorSidebarView.body`. **Fix:** throttled to every
+   250ms during drafts (`EditorRenderCoordinator.draftHistogramInterval`); the settle pass always
+   refreshes them.
+
+Separately, the thumbs themselves used to snap their *center* to the pointer on mouse-down, so
+grabbing one a few points off-center nudged the value before the drag even started. Each control
+now keeps a grab offset (`MinimalSlider`, the vertical faders, the color wheel puck).

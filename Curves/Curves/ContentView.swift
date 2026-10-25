@@ -268,6 +268,12 @@ struct ContentView: View {
             if let stack = asset.stack { persistSidecars(for: stack.photos ?? []) }
         }
         detailStore.editingAsset = nil
+        // The editor's filmstrip can rate/flag photos (see `FilmstripThumbnail`) without rebuilding
+        // anything, so the grid's cached list may no longer match an active rating/flag filter.
+        // Once per close, from an action rather than `body` — see docs/PERFORMANCE.md.
+        if detailStore.ratingFilter > 0 || detailStore.flagFilter != nil {
+            refreshFilteredAssets()
+        }
     }
 
     /// One-time migration for a store that predates sidecar persistence — gated by a `UserDefaults`
@@ -420,8 +426,14 @@ struct ContentView: View {
     private var detailContent: some View {
         if let editingAsset = detailStore.editingAsset {
             HSplitView {
+                // Both `.equatable()` — this body re-runs on every editor slider tick (SwiftData's
+                // `@Query` re-fires on any field mutation, see docs/PERFORMANCE.md), and with an
+                // `onSelectAsset` closure among their inputs SwiftUI otherwise can't tell nothing
+                // changed, so the *entire* editor and filmstrip re-ran their bodies twice per tick.
                 SessionFilmstripView(asset: editingAsset, store: detailStore, onSelectAsset: openEditor)
+                    .equatable()
                 EditorView(asset: editingAsset, onSelectAsset: openEditor)
+                    .equatable()
                     .id(editingAsset.id)
             }
         } else if detailStore.isCullingViewActive {

@@ -45,14 +45,30 @@ private struct DBCamera {
 /// `shared` parses all bundled XML files once, lazily, on first use — matching this codebase's
 /// established "expensive work must not repeat on every render" rule (see
 /// `docs/PERFORMANCE.md`). A photo's own EXIF readouts don't change between renders, so a resolved
-/// `LensCorrectionParameters` is cheap to recompute per render, but `profile(...)` itself (a linear
-/// scan with string matching over ~1500 lenses) should not be called from a SwiftUI `body` — see
-/// `EditorParameters.lensCorrectionParameters(for:)` for where it's actually called from instead.
+/// `LensCorrectionParameters` is cheap to recompute per render, but resolving one (a linear scan
+/// with string matching over ~1500 lenses) is not — and the app calls `profile(...)` on *every*
+/// slider tick, on the main thread (`EditorParameters.lensCorrectionParameters(for:)`, via
+/// `scheduleRender`). That scan was a real share of each tick's main-thread time, enough to make
+/// drags stutter, so results are memoized per EXIF tuple in `resolvedProfiles`: a given shot's
+/// readouts never change, so only the first lookup for each photo pays for the scan.
 public final class LensCorrectionDatabase: @unchecked Sendable {
     public static let shared = LensCorrectionDatabase()
 
     private let lenses: [DBLens]
     private let cameras: [DBCamera]
+
+    /// `profile(...)` results by EXIF tuple — see the type's doc comment. `Optional` values so a
+    /// "no lens matched" result is cached too, not rescanned every tick. Guarded by `cacheLock`:
+    /// export and thumbnail rendering call `profile(...)` off the main thread.
+    private var resolvedProfiles: [ProfileKey: LensCorrectionParameters?] = [:]
+    private let cacheLock = NSLock()
+
+    private struct ProfileKey: Hashable {
+        let cameraModel: String
+        let lensModel: String
+        let focalLength: Double
+        let aperture: Double
+    }
 
     private init() {
         var parsedLenses: [DBLens] = []
@@ -82,6 +98,19 @@ public final class LensCorrectionDatabase: @unchecked Sendable {
     /// `intensity` on the result is always `1` (full correction) — callers apply their own
     /// user-facing "Amount" dial on top, see `EditorParameters.lensCorrectionParameters(for:)`.
     public func profile(cameraModel: String, lensModel: String, focalLength: Double, aperture: Double) -> LensCorrectionParameters? {
+        let key = ProfileKey(cameraModel: cameraModel, lensModel: lensModel, focalLength: focalLength, aperture: aperture)
+        cacheLock.lock()
+        let cached = resolvedProfiles[key]
+        cacheLock.unlock()
+        if let cached { return cached }
+        let resolved = resolveProfile(cameraModel: cameraModel, lensModel: lensModel, focalLength: focalLength, aperture: aperture)
+        cacheLock.lock()
+        resolvedProfiles[key] = .some(resolved)
+        cacheLock.unlock()
+        return resolved
+    }
+
+    private func resolveProfile(cameraModel: String, lensModel: String, focalLength: Double, aperture: Double) -> LensCorrectionParameters? {
         guard focalLength > 0, let lens = matchLens(lensModel) else { return nil }
         let cameraCropFactor = matchCamera(cameraModel)?.cropFactor ?? lens.cropFactor
 

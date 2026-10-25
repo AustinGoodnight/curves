@@ -62,6 +62,15 @@ final class EditorRenderCoordinator {
     private var targetMaxPixelSize: CGFloat = EditorRenderCoordinator.basePreviewPixelSize
 
     private var histogramGeneration = 0
+    /// When histograms/scopes were last recomputed for a *draft* render — see `render(params:draft:)`.
+    private var lastDraftHistogramUpdate = Date.distantPast
+    /// Minimum gap between histogram/scope refreshes mid-drag. Each refresh republishes seven
+    /// observed properties, and every view reading one (the histogram panel, Contrast's ramp,
+    /// the curve editors' backdrops — several of them read straight from `EditorSidebarView.body`)
+    /// re-renders; doing that after every back-to-back draft render competed with the drag's own
+    /// mouse events for the main thread, which is what made thumbs lag and then jump. A few
+    /// updates a second still reads as live; the settle pass always refreshes them exactly.
+    private static let draftHistogramInterval: TimeInterval = 0.25
     /// Bumped on every `scheduleRender` call — used only to detect "input has actually gone
     /// quiet" for the crisp settle pass in `startRenderLoopIfNeeded`, not to gate the first
     /// render of a burst (see that method's doc comment for why a pre-render debounce doesn't
@@ -175,8 +184,13 @@ final class EditorRenderCoordinator {
         }.value
         if let image {
             previewImage = image
-            updateHistograms(from: image)
-            if !draft { onSettledRender?(image) }
+            if !draft {
+                updateHistograms(from: image)
+                onSettledRender?(image)
+            } else if Date().timeIntervalSince(lastDraftHistogramUpdate) >= Self.draftHistogramInterval {
+                lastDraftHistogramUpdate = Date()
+                updateHistograms(from: image)
+            }
         }
     }
 
