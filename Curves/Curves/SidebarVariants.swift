@@ -715,8 +715,8 @@ struct HybridStyleSidebar: View {
     var body: some View {
         ScrollView {
             // One 12pt rhythm throughout — the session grid's own inset/gutter
-            // (`CullingGridView.spacing`), so the tiles' top edge lines up with the first row of
-            // thumbnails beside them.
+            // (`CullingGridView.spacing`). No top inset: the tiles sit flush with the top of the
+            // grid pane beside them.
             VStack(alignment: .leading, spacing: Self.spacing) {
                 tiles
                 searchRow
@@ -726,7 +726,7 @@ struct HybridStyleSidebar: View {
                     }
                 }
             }
-            .padding(Self.spacing)
+            .padding([.horizontal, .bottom], Self.spacing)
         }
     }
 
