@@ -48,6 +48,7 @@ enum CacheRebuilder {
             asset.ratingRaw = sidecar.rating
             asset.flagRaw = sidecar.flagRaw
             asset.colorLabelRaw = sidecar.colorLabelRaw
+            asset.isFavorite = sidecar.isFavorite ?? false
             sidecar.singleStage.apply(to: asset.singleStage)
             asset.currentVersionID = sidecar.currentVersionID
             restoreVersionHistory(sidecar.versions, to: asset, context: context)

@@ -232,6 +232,11 @@ struct CullingPresentationView: View {
             persistSidecars(for: current)
             hasPendingDataChange = true
             return .handled
+        case "f":
+            current.isFavorite.toggle()
+            persistSidecars(for: current)
+            hasPendingDataChange = true
+            return .handled
         case "s":
             if let startIndex = sceneMarkStartIndex {
                 let range = startIndex <= idx ? startIndex...idx : idx...startIndex
@@ -431,6 +436,16 @@ private struct CullingFlagEditor: View {
         HStack(spacing: 16) {
             flagButton(.pick, systemImage: "flag.fill", color: .green)
             flagButton(.reject, systemImage: "xmark.circle.fill", color: .red)
+            Button {
+                asset.isFavorite.toggle()
+                persistSidecars(for: asset)
+                onChange()
+            } label: {
+                Image(systemName: asset.isFavorite ? "heart.fill" : "heart").font(.title3)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(asset.isFavorite ? Color.pink : Color.white.opacity(0.4))
+            .help("Favorite (F)")
         }
     }
 

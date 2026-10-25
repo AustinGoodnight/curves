@@ -267,7 +267,8 @@ struct PhotoThumbnailCell: View, Equatable {
 
             // One `Text` of five glyphs rather than five `Image` views in a `ForEach` — cheaper
             // for every cell to lay out, which adds up across a screen of them while scrolling.
-            (Text(String(repeating: "\u{2605}", count: asset.rating)).foregroundStyle(.yellow)
+            (Text(asset.isFavorite ? "\u{2665} " : "").foregroundStyle(.pink)
+                + Text(String(repeating: "\u{2605}", count: asset.rating)).foregroundStyle(.yellow)
                 + Text(String(repeating: "\u{2606}", count: 5 - asset.rating)).foregroundStyle(.secondary))
                 .font(.caption2)
 

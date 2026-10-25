@@ -865,6 +865,7 @@ struct ContentView: View {
                 asset.ratingRaw = sidecar.rating
                 asset.flagRaw = sidecar.flagRaw
                 asset.colorLabelRaw = sidecar.colorLabelRaw
+                asset.isFavorite = sidecar.isFavorite ?? false
                 sidecar.singleStage.apply(to: asset.singleStage)
             } else {
                 StageFieldSnapshot.applyDefaultIfAvailable(to: asset, context: modelContext)

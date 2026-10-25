@@ -144,7 +144,13 @@ final class DetailStore {
                     let cutoff = newest.addingTimeInterval(-LibraryCollection.recentImportWindow)
                     result = result.filter { $0.importDate >= cutoff }
                 }
-            case .picks, .rejected:
+            case .recentlyEdited:
+                result = Array(
+                    result.filter { $0.lastEditedDate != nil }
+                        .sorted { $0.lastEditedDate! > $1.lastEditedDate! }
+                        .prefix(LibraryCollection.recentlyEditedLimit)
+                )
+            case .favorites, .picks, .rejected:
                 result = result.filter { passesCollectionFlag($0, collection) }
             }
         } else if let selectedScene {
@@ -170,7 +176,7 @@ final class DetailStore {
     /// rating key in the grid taking ~500ms. With no rating/flag filter and no rating sort, nothing
     /// about the list changes at all, so it's a no-op — the cells pick up the new value on their own.
     func refilterAfterRatingOrFlagChange() {
-        let isFlagCollection = filterCollection == .picks || filterCollection == .rejected
+        let isFlagCollection = filterCollection == .favorites || filterCollection == .picks || filterCollection == .rejected
         guard ratingFilter > 0 || flagFilter != nil || sortOption == .ratingDesc || isFlagCollection else { return }
         filteredAssets = filteredAssets
             .filter { passesActiveFilters($0) && passesCollectionFlag($0, filterCollection) }
@@ -201,9 +207,11 @@ final class DetailStore {
     /// flag change inside Picks/Rejected can drop the photo without re-reading the library.
     private var filterCollection: LibraryCollection?
 
-    /// Picks/Rejected are flag filters; every other collection (or none) passes everything.
+    /// Favorites/Picks/Rejected filter on a per-photo mark that can change from the grid or culling
+    /// view; every other collection (or none) passes everything.
     private func passesCollectionFlag(_ asset: PhotoAsset, _ collection: LibraryCollection?) -> Bool {
         switch collection {
+        case .favorites: return asset.isFavorite
         case .picks: return asset.flag == .pick
         case .rejected: return asset.flag == .reject
         default: return true

@@ -177,6 +177,8 @@ struct CurveSidecar: Codable, Sendable {
     var rating: Int
     var flagRaw: Int
     var colorLabelRaw: Int
+    /// Optional so `.curve` files written before favorites existed still decode.
+    var isFavorite: Bool?
     /// The effective single/custom stages — already resolved through `PhotoAsset.singleStage`/
     /// `.customStages`, which route to the shared `PhotoStack` stages when stacked (see that
     /// property's doc comment on `PhotoAsset`). This is the same value whether or not this asset is
@@ -203,6 +205,7 @@ struct CurveSidecar: Codable, Sendable {
         rating = asset.ratingRaw
         flagRaw = asset.flagRaw
         colorLabelRaw = asset.colorLabelRaw
+        isFavorite = asset.isFavorite
         singleStage = StageFieldEntry(capturing: asset.singleStage)
         customStages = asset.customStages.map(StageFieldEntry.init(capturing:))
         sceneStageCopy = asset.scene?.stage.map(StageFieldEntry.init(capturing:))

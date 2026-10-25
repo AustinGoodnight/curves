@@ -23,6 +23,9 @@ public final class PhotoAsset {
     public var ratingRaw: Int = 0
     public var flagRaw: Int = FlagState.none.rawValue
     public var colorLabelRaw: Int = ColorLabel.none.rawValue
+    /// An all-time favorite — separate from `flag` (a per-shoot culling decision) and `rating`.
+    /// Shown in the sidebar's Favorites collection; toggled with F in the grid and culling view.
+    public var isFavorite: Bool = false
 
     /// EXIF/TIFF readouts captured at import time (see `ThumbnailProvider.captureMetadata`) —
     /// empty string/zero when the file's tags didn't have that field, not `nil`, so older assets

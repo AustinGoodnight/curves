@@ -1,7 +1,7 @@
 import SwiftUI
 import PhotoCatalog
 
-// The five candidate sidebar layouts, switchable from Developer Mode (`SidebarStyle`). All take
+// The candidate sidebar layouts, switchable from Developer Mode (`SidebarStyle`). All take
 // the same `SidebarContext` and share its selection/import/drop behavior; they differ only in
 // how the library collections, sessions and scenes are laid out. Delete the losers once one is
 // picked.
@@ -684,6 +684,197 @@ struct CompactStyleSidebar: View {
                     }
             }
         }
+    }
+
+    private func toggle(_ session: Session) {
+        if expandedSessionIDs.contains(session.id) {
+            expandedSessionIDs.remove(session.id)
+        } else {
+            expandedSessionIDs.insert(session.id)
+        }
+    }
+}
+
+// MARK: - 6. Tiles + List
+
+/// Tiles' library block on top of Compact's session list: six collection tiles (two columns),
+/// then a search field and import button, then sessions as two-line rows — name over date and
+/// scene count — with scenes listed under an expanded session. A scene match in the search shows
+/// its session expanded.
+struct HybridStyleSidebar: View {
+    let context: SidebarContext
+    @Environment(ColorSchemeStore.self) private var uiColors
+    @State private var query = ""
+    @State private var expandedSessionIDs: Set<UUID> = []
+
+    private static let dateFormat: Date.FormatStyle = .dateTime.month(.abbreviated).day().year()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                tiles
+                    .padding(.top, 10)
+                searchRow
+                    .padding(.top, 14)
+                    .padding(.bottom, 6)
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(visibleSessions(), id: \.session.id) { entry in
+                        sessionGroup(entry.session, scenes: entry.scenes, forceExpanded: entry.forceExpanded)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private var tiles: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+            ForEach(LibraryCollection.allCases) { collection in
+                tile(collection)
+            }
+        }
+    }
+
+    private func tile(_ collection: LibraryCollection) -> some View {
+        let item = SidebarSelection.collection(collection)
+        let isSelected = context.isSelected(item)
+        return VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: collection.systemImage)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(isSelected ? Color.primary : uiColors.accentColor)
+                .frame(height: 16)
+            Text(collection.title)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isSelected ? uiColors.accentColor.opacity(0.35) : Color.white.opacity(0.06))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onTapGesture { context.select(item) }
+    }
+
+    private var searchRow: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                TextField("Sessions & scenes", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.07)))
+            Button {
+                context.onImport(nil)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 22, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            .help("Import photos or folders")
+        }
+    }
+
+    private struct Entry {
+        let session: Session
+        let scenes: [PhotoScene]
+        let forceExpanded: Bool
+    }
+
+    private func visibleSessions() -> [Entry] {
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else {
+            return context.sessions.map { Entry(session: $0, scenes: context.scenes(in: $0), forceExpanded: false) }
+        }
+        return context.sessions.compactMap { session in
+            let scenes = context.scenes(in: session)
+            if session.name.localizedCaseInsensitiveContains(needle) {
+                return Entry(session: session, scenes: scenes, forceExpanded: false)
+            }
+            let matches = scenes.filter { $0.name.localizedCaseInsensitiveContains(needle) }
+            return matches.isEmpty ? nil : Entry(session: session, scenes: matches, forceExpanded: true)
+        }
+    }
+
+    @ViewBuilder
+    private func sessionGroup(_ session: Session, scenes: [PhotoScene], forceExpanded: Bool) -> some View {
+        let isExpanded = forceExpanded || expandedSessionIDs.contains(session.id)
+        let item = SidebarSelection.session(session.id)
+        HStack(spacing: 4) {
+            DisclosureChevron(isExpanded: isExpanded, isVisible: !scenes.isEmpty) { toggle(session) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Text(subtitle(session, sceneCount: scenes.count))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 4)
+        .background(SidebarSelectionPill(isSelected: context.isSelected(item)))
+        .contentShape(Rectangle())
+        .onTapGesture { context.select(item) }
+        .contextMenu { SessionContextMenu(session: session, context: context) }
+        .sessionDropTarget(session, context: context)
+
+        if isExpanded {
+            ForEach(scenes) { scene in
+                let sceneItem = SidebarSelection.scene(scene.id)
+                Text(scene.name)
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                    .padding(.leading, 26)
+                    .padding(.trailing, 6)
+                    .background(SidebarSelectionPill(isSelected: context.isSelected(sceneItem)).padding(.leading, 18))
+                    .contentShape(Rectangle())
+                    .onTapGesture { context.select(sceneItem) }
+                    .contextMenu {
+                        Button("Delete Scene", role: .destructive) { context.onDeleteScene(scene) }
+                    }
+            }
+            Button {
+                context.onNewScene(session)
+            } label: {
+                Label("New Scene…", systemImage: "plus.circle")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tertiary)
+            .padding(.leading, 26)
+            .padding(.vertical, 3)
+        }
+    }
+
+    private func subtitle(_ session: Session, sceneCount: Int) -> String {
+        var parts = [session.createdDate.formatted(Self.dateFormat)]
+        if sceneCount > 0 { parts.append("\(sceneCount) scene\(sceneCount == 1 ? "" : "s")") }
+        return parts.joined(separator: " · ")
     }
 
     private func toggle(_ session: Session) {

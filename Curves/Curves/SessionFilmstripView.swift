@@ -220,6 +220,10 @@ private struct FilmstripThumbnail: View {
         Divider()
         Button(asset.flag == .pick ? "Unpick" : "Pick") { setFlag(asset.flag == .pick ? .none : .pick) }
         Button(asset.flag == .reject ? "Unreject" : "Reject") { setFlag(asset.flag == .reject ? .none : .reject) }
+        Button(asset.isFavorite ? "Remove from Favorites" : "Favorite") {
+            asset.isFavorite.toggle()
+            persistSidecars(for: asset)
+        }
     }
 
     private func setRating(_ rating: Int) {

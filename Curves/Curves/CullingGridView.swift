@@ -313,6 +313,13 @@ struct CullingGridView: View {
             persistSidecars(for: targets)
             onDataChanged()
             return .handled
+        case "f":
+            // Mixed selection: favorite them all; already all favorites: unfavorite them all.
+            let makeFavorite = !targets.allSatisfy(\.isFavorite)
+            for asset in targets { asset.isFavorite = makeFavorite }
+            persistSidecars(for: targets)
+            onDataChanged()
+            return .handled
         case "g":
             if extend {
                 onUnstack()

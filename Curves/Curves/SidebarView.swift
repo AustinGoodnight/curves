@@ -6,9 +6,12 @@ import PhotoCatalog
 /// equivalents). Selecting one clears the session/scene selection — the grid shows the whole
 /// library through this filter instead (see `DetailStore.refreshFilteredAssets`).
 enum LibraryCollection: String, CaseIterable, Identifiable {
+    // Declared in tile reading order (two columns).
     case allPhotos
-    case recentlyImported
+    case favorites
     case picks
+    case recentlyImported
+    case recentlyEdited
     case rejected
 
     var id: Self { self }
@@ -16,7 +19,9 @@ enum LibraryCollection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .allPhotos: return "All Photos"
+        case .favorites: return "Favorites"
         case .recentlyImported: return "Recently Imported"
+        case .recentlyEdited: return "Recently Edited"
         case .picks: return "Picks"
         case .rejected: return "Rejected"
         }
@@ -25,7 +30,9 @@ enum LibraryCollection: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .allPhotos: return "photo.on.rectangle"
+        case .favorites: return "heart"
         case .recentlyImported: return "square.and.arrow.down.on.square"
+        case .recentlyEdited: return "slider.horizontal.3"
         case .picks: return "flag"
         case .rejected: return "xmark.bin"
         }
@@ -35,6 +42,10 @@ enum LibraryCollection: String, CaseIterable, Identifiable {
     /// cover one long import (each asset stamps its own `importDate` as it's registered), narrow
     /// enough that it means "the last card", not "the last month".
     static let recentImportWindow: TimeInterval = 24 * 60 * 60
+
+    /// How many of the most recently opened-for-editing photos "Recently Edited" shows
+    /// (`lastEditedDate` moves when the editor opens a photo — see its doc comment).
+    static let recentlyEditedLimit = 200
 }
 
 /// What the sidebar has selected. Kept as plain IDs so the variants can use it as a `List`
@@ -90,7 +101,7 @@ struct SidebarView: View, Equatable {
     var onDropURLs: ([URL], Session?) -> Void
     var onRescanSession: (Session) -> Void
     @Environment(ColorSchemeStore.self) private var uiColors
-    @AppStorage(AppSettingsKey.sidebarStyle) private var style: SidebarStyle = .photos
+    @AppStorage(AppSettingsKey.sidebarStyle) private var style: SidebarStyle = .hybrid
     @AppStorage(AppSettingsKey.developerMode) private var developerMode = false
     @AppStorage(AppSettingsKey.importRawOnly) private var rawOnly = false
     @State private var isDropTargeted = false
@@ -131,6 +142,7 @@ struct SidebarView: View, Equatable {
         case .tiles: TilesStyleSidebar(context: context)
         case .timeline: TimelineStyleSidebar(context: context)
         case .compact: CompactStyleSidebar(context: context)
+        case .hybrid: HybridStyleSidebar(context: context)
         }
     }
 
@@ -224,7 +236,7 @@ struct SidebarView: View, Equatable {
 /// Developer Mode's switcher between sidebar layouts — dashed outline like the editor's
 /// `devComparisonPanel`, so it reads as "not part of the real UI".
 private struct SidebarStylePicker: View {
-    @AppStorage(AppSettingsKey.sidebarStyle) private var style: SidebarStyle = .photos
+    @AppStorage(AppSettingsKey.sidebarStyle) private var style: SidebarStyle = .hybrid
 
     var body: some View {
         Menu {

@@ -46,6 +46,7 @@ enum AppSettingsKey {
 /// Candidate layouts for the library sidebar (`SidebarView`), switchable at runtime from Developer
 /// Mode — see `SidebarVariants.swift` for each one.
 enum SidebarStyle: String, CaseIterable, Identifiable {
+    case hybrid
     case photos
     case tree
     case tiles
@@ -56,6 +57,7 @@ enum SidebarStyle: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
+        case .hybrid: return "Tiles + List"
         case .photos: return "Photos"
         case .tree: return "Tree"
         case .tiles: return "Tiles"
@@ -66,6 +68,7 @@ enum SidebarStyle: String, CaseIterable, Identifiable {
 
     var summary: String {
         switch self {
+        case .hybrid: return "Library tiles above a searchable, dated session list"
         case .photos: return "Native macOS sidebar, closest to Apple Photos"
         case .tree: return "Custom-drawn rows with tree lines for scenes"
         case .tiles: return "Library as tiles, sessions with dates"
