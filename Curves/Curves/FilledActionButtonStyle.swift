@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The full-width, filled-box "module button" look — accent-tinted fill with accent text when
 /// enabled, a faint neutral fill with secondary text when not. Used by the culling grid's export
-/// bar (`ExportBarView`)'s "Export Selection"/"Export All" buttons.
+/// Process panel's Export button.
 struct FilledActionButtonStyle: ButtonStyle {
     var isEnabled: Bool = true
     @Environment(ColorSchemeStore.self) private var uiColors

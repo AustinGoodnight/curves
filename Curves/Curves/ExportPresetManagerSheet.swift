@@ -2,11 +2,11 @@ import SwiftUI
 import SwiftData
 import PhotoCatalog
 
-/// "Manage Presets…" in `ExportBarView`'s preset menu — lists the user's own saved `ExportPreset`s
+/// "Manage Presets…" in the Process panel (`ProcessPanelView`) — lists the user's own saved `ExportPreset`s
 /// (built-ins never appear here; they're not stored rows) with swipe/`onDelete` removal, plus an
 /// always-visible "New Preset" form below for adding another. A genuine separate `View` type, same
 /// isolation reasoning as `PresetBrowserView`: this is the one place with its own `@Query`, so
-/// saving/deleting an `ExportPreset` only re-invokes this sheet's `body`, not `ExportBarView`'s.
+/// saving/deleting an `ExportPreset` only re-invokes this sheet's `body`, not the Process panel's.
 struct ExportPresetManagerSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss

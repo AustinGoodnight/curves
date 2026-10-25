@@ -169,6 +169,12 @@ struct ContentView: View {
             .hidden()
         }
         .background {
+            Button("Process") { detailStore.isProcessPanelOpen.toggle() }
+                .keyboardShortcut("e", modifiers: .command)
+                .disabled(detailStore.editingAsset != nil || detailStore.isCullingViewActive)
+                .hidden()
+        }
+        .background {
             Button("Import…") { presentImportPanel(target: nil) }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
                 .disabled(detailStore.editingAsset != nil)
@@ -665,7 +671,13 @@ struct ContentView: View {
             // Not up front with the rest — it's the one action here that isn't about the current
             // selection/filter, so it reads more like a standalone "add to the library" affordance
             // than part of the filter/organize group beside it.
-            ToolbarItem(placement: .navigation) {
+            // One group (not two items) to stay under `@ToolbarContentBuilder`'s 10-child ceiling.
+            ToolbarItemGroup(placement: .navigation) {
+                Toggle(isOn: $detailStore.isProcessPanelOpen) {
+                    Label("Process", systemImage: "square.and.arrow.up.on.square")
+                }
+                .toggleStyle(.button)
+                .help("Process — export presets, folders, borders and file names (⌘E)")
                 Button {
                     presentImportPanel(target: nil)
                 } label: {

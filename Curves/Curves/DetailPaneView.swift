@@ -36,6 +36,12 @@ final class DetailStore {
     /// user click/`Esc` per session), so it's fine to live here and be read directly in
     /// `ContentView.body`/`toolbarContent`, unlike `selection`/`editingAsset`.
     var isCullingViewActive: Bool = false
+    /// The Process (export) panel beside the grid — toggled from the toolbar or ⌘E. Read only by
+    /// `GridPane` and the toolbar toggle's own body, never `ContentView.body`.
+    var isProcessPanelOpen: Bool = false
+    /// The running/most recent Process export — here rather than in the panel's `@State` so it
+    /// survives the grid pane being rebuilt (`.id(refreshTrigger)`) mid-export.
+    let processExport = ProcessExportController()
     var ratingFilter: Int = 0
     var flagFilter: FlagState?
     var fileTypeFilter: FileTypeFilter = .all
@@ -418,6 +424,22 @@ struct GridPane: View, Equatable {
     }
 
     var body: some View {
+        // Half the window, sized by `containerRelativeFrame` rather than a `GeometryReader` —
+        // wrapping the grid in one forces a full second layout pass of it on every render
+        // (docs/PERFORMANCE.md).
+        HStack(spacing: 0) {
+            grid
+                .frame(minWidth: 320, maxWidth: .infinity)
+            if store.isProcessPanelOpen {
+                Divider()
+                ProcessPanelView(store: store)
+                    .containerRelativeFrame(.horizontal) { length, _ in max(380, length * 0.5) }
+                    .transition(.move(edge: .trailing))
+            }
+        }
+    }
+
+    private var grid: some View {
         CullingGridView(
             assets: store.filteredAssets,
             displayItems: store.displayItems,
@@ -443,11 +465,6 @@ struct GridPane: View, Equatable {
                     systemImage: "line.3.horizontal.decrease.circle",
                     description: Text("No photos match the current filter.")
                 )
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            if !allAssets.isEmpty {
-                ExportBarView(store: store)
             }
         }
     }
