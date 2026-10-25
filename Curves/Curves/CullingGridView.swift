@@ -50,7 +50,7 @@ struct CullingGridView: View {
     /// behavior only matters for keyboard navigation, which can move focus off-screen.
     @State private var scrollRequest: PhotoCollectionGrid.ScrollRequest?
     @Environment(ColorSchemeStore.self) private var uiColors
-    @AppStorage(AppSettingsKey.gridCellStyle) private var cellStyle: GridCellStyle = .letterbox
+    @AppStorage(AppSettingsKey.gridCellStyle) private var cellStyle: GridCellStyle = .floating
     @FocusState private var isFocused: Bool
 
     private let spacing: CGFloat = 12

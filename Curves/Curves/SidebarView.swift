@@ -273,7 +273,7 @@ private struct SidebarStylePicker: View {
 /// Developer Mode's switcher between session-grid thumbnail styles (`GridCellStyle`) — lives here
 /// beside the sidebar picker so both comparisons are one click away from the grid.
 private struct GridCellStylePicker: View {
-    @AppStorage(AppSettingsKey.gridCellStyle) private var style: GridCellStyle = .letterbox
+    @AppStorage(AppSettingsKey.gridCellStyle) private var style: GridCellStyle = .floating
 
     var body: some View {
         Menu {

@@ -155,7 +155,7 @@ struct PhotoThumbnailCell: View, Equatable {
     /// `.onHover`, for any other host.
     var externalHover: Bool? = nil
     /// How the photo sits in its cell — see `GridCellStyle`.
-    var style: GridCellStyle = .letterbox
+    var style: GridCellStyle = .floating
 
     @State private var thumbnail: CGImage?
     /// Which photo `thumbnail`/`unavailability` belong to. A grid item is reused for different
