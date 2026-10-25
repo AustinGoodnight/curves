@@ -709,29 +709,29 @@ struct HybridStyleSidebar: View {
     @State private var expandedSessionIDs: Set<UUID> = []
 
     private static let dateFormat: Date.FormatStyle = .dateTime.month(.abbreviated).day().year()
+    private static let spacing: CGFloat = 12
     private static let tileCollections: [LibraryCollection] = [.allPhotos, .favorites]
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            // One 12pt rhythm throughout — the session grid's own inset/gutter
+            // (`CullingGridView.spacing`), so the tiles' top edge lines up with the first row of
+            // thumbnails beside them.
+            VStack(alignment: .leading, spacing: Self.spacing) {
                 tiles
-                    .padding(.top, 10)
                 searchRow
-                    .padding(.top, 14)
-                    .padding(.bottom, 6)
-                LazyVStack(alignment: .leading, spacing: 1) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(visibleSessions(), id: \.session.id) { entry in
                         sessionGroup(entry.session, scenes: entry.scenes, forceExpanded: entry.forceExpanded)
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
+            .padding(Self.spacing)
         }
     }
 
     private var tiles: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
             ForEach(Self.tileCollections) { collection in
                 tile(collection)
             }
@@ -835,9 +835,9 @@ struct HybridStyleSidebar: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 5)
-        .padding(.horizontal, 4)
-        .background(SidebarSelectionPill(isSelected: context.isSelected(item)))
+        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .overlay(SidebarOutlinePill(isSelected: context.isSelected(item)))
         .contentShape(Rectangle())
         .onTapGesture { context.select(item) }
         .contextMenu { SessionContextMenu(session: session, context: context) }
@@ -853,7 +853,7 @@ struct HybridStyleSidebar: View {
                     .padding(.vertical, 4)
                     .padding(.leading, 26)
                     .padding(.trailing, 6)
-                    .background(SidebarSelectionPill(isSelected: context.isSelected(sceneItem)).padding(.leading, 18))
+                    .overlay(SidebarOutlinePill(isSelected: context.isSelected(sceneItem)).padding(.leading, 18))
                     .contentShape(Rectangle())
                     .onTapGesture { context.select(sceneItem) }
                     .contextMenu {
@@ -885,5 +885,18 @@ struct HybridStyleSidebar: View {
         } else {
             expandedSessionIDs.insert(session.id)
         }
+    }
+}
+
+/// Selection for the Tiles + List rows: the same accent outline the library tiles use, instead of
+/// a filled pill, so every selected thing in that sidebar reads the same way.
+private struct SidebarOutlinePill: View {
+    let isSelected: Bool
+    @Environment(ColorSchemeStore.self) private var uiColors
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(isSelected ? uiColors.accentColor : Color.clear, lineWidth: 1.5)
+            .allowsHitTesting(false)
     }
 }
