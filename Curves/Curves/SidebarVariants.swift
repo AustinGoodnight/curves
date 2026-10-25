@@ -697,7 +697,8 @@ struct CompactStyleSidebar: View {
 
 // MARK: - 6. Tiles + List
 
-/// Tiles' library block on top of Compact's session list: six collection tiles (two columns),
+/// Tiles' library block on top of Compact's session list: All Photos and Favorites as outlined
+/// tiles (accent outline when selected),
 /// then a search field and import button, then sessions as two-line rows — name over date and
 /// scene count — with scenes listed under an expanded session. A scene match in the search shows
 /// its session expanded.
@@ -708,6 +709,7 @@ struct HybridStyleSidebar: View {
     @State private var expandedSessionIDs: Set<UUID> = []
 
     private static let dateFormat: Date.FormatStyle = .dateTime.month(.abbreviated).day().year()
+    private static let tileCollections: [LibraryCollection] = [.allPhotos, .favorites]
 
     var body: some View {
         ScrollView {
@@ -730,7 +732,7 @@ struct HybridStyleSidebar: View {
 
     private var tiles: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-            ForEach(LibraryCollection.allCases) { collection in
+            ForEach(Self.tileCollections) { collection in
                 tile(collection)
             }
         }
@@ -742,7 +744,7 @@ struct HybridStyleSidebar: View {
         return VStack(alignment: .leading, spacing: 6) {
             Image(systemName: collection.systemImage)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(isSelected ? Color.primary : uiColors.accentColor)
+                .foregroundStyle(uiColors.accentColor)
                 .frame(height: 16)
             Text(collection.title)
                 .font(.system(size: 11, weight: .semibold))
@@ -751,9 +753,9 @@ struct HybridStyleSidebar: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
-        .background(
+        .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .fill(isSelected ? uiColors.accentColor.opacity(0.35) : Color.white.opacity(0.06))
+                .strokeBorder(isSelected ? uiColors.accentColor : Color.white.opacity(0.12), lineWidth: isSelected ? 1.5 : 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 8))
         .onTapGesture { context.select(item) }
