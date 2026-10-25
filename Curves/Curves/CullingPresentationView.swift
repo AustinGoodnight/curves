@@ -12,6 +12,15 @@ import PhotoCatalog
 /// `store.filteredAssets` is read once per `body` evaluation into a local `let` and threaded
 /// through every helper as a parameter, matching `CullingGridView`'s own convention, rather than
 /// re-reading `store.filteredAssets` from each helper independently.
+///
+/// Two things are deliberately deferred until the view closes (`.onDisappear`), not done per key:
+/// syncing `store.selection` to the current photo, and re-filtering after a rating/flag change.
+/// Both used to run on every press — a selection change runs `ContentView`'s
+/// `refreshSelectionDerivedState`, and a re-filter runs `refreshFilteredAssets`, and each of those
+/// reads `@Query var allAssets`, which on a 1700-photo library costs ~250ms by itself (see
+/// docs/PERFORMANCE.md). That was the lag on every arrow and every star. Deferring the re-filter
+/// also keeps the list stable mid-cull: un-picking a photo while filtered to Picks no longer yanks
+/// it — and the index — out from under you; it drops out when you leave.
 struct CullingPresentationView: View {
     @Bindable var store: DetailStore
     var onOpenEditor: (PhotoAsset) -> Void
@@ -33,6 +42,12 @@ struct CullingPresentationView: View {
     /// to react to it, and it should reset for free (no explicit cleanup) whenever this view is
     /// torn down and rebuilt by toggling culling view off and back on.
     @State private var sceneMarkStartIndex: Int?
+    /// Set by any rating/flag change; `.onDisappear` re-filters once if it's set (see the type's
+    /// doc comment).
+    @State private var hasPendingDataChange = false
+    /// Background decode of the large previews either side of the current photo, so arrowing to
+    /// one finds it already in `ThumbnailCache` — replaced (cancelled) on every move.
+    @State private var prefetchTask: Task<Void, Never>?
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -57,6 +72,15 @@ struct CullingPresentationView: View {
             if let selectedID = store.selection.first, let idx = assets.firstIndex(where: { $0.id == selectedID }) {
                 currentIndex = idx
             }
+            prefetchNeighbors(of: clampedIndex(currentIndex, count: assets.count), in: assets)
+        }
+        .onDisappear {
+            prefetchTask?.cancel()
+            let assets = store.filteredAssets
+            if !assets.isEmpty {
+                store.selection = [assets[clampedIndex(currentIndex, count: assets.count)].id]
+            }
+            if hasPendingDataChange { onDataChanged() }
         }
         .onKeyPress { press in
             guard !assets.isEmpty else { return .ignored }
@@ -109,8 +133,8 @@ struct CullingPresentationView: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
             HStack(spacing: 20) {
-                CullingRatingEditor(asset: current, onChange: onDataChanged)
-                CullingFlagEditor(asset: current, onChange: onDataChanged)
+                CullingRatingEditor(asset: current, onChange: { hasPendingDataChange = true })
+                CullingFlagEditor(asset: current, onChange: { hasPendingDataChange = true })
             }
             Text("\(idx + 1) of \(total)")
                 .font(.caption)
@@ -129,7 +153,40 @@ struct CullingPresentationView: View {
     private func move(to newIndex: Int, in assets: [PhotoAsset]) {
         let clamped = clampedIndex(newIndex, count: assets.count)
         currentIndex = clamped
-        store.selection = [assets[clamped].id]
+        prefetchNeighbors(of: clamped, in: assets)
+    }
+
+    /// Decodes the large preview for the two photos on either side of `index` (nearest first)
+    /// into `ThumbnailCache`, one at a time, skipping any already cached. Cancelled and restarted
+    /// on every move, so holding an arrow key never builds a backlog of decodes for photos already
+    /// left behind.
+    private func prefetchNeighbors(of index: Int, in assets: [PhotoAsset]) {
+        prefetchTask?.cancel()
+        let targets = [1, -1, 2, -2]
+            .map { index + $0 }
+            .filter { assets.indices.contains($0) }
+            .map { assets[$0] }
+            .map { (key: $0.filePath + CullingMainImage.cacheSuffix, path: $0.filePath, bookmark: $0.bookmarkData) }
+            .filter { ThumbnailCache.shared.image(for: $0.key) == nil }
+        guard !targets.isEmpty else { return }
+        let maxPixelSize = CullingMainImage.maxPixelSize
+        prefetchTask = Task.detached(priority: .utility) {
+            for target in targets {
+                if Task.isCancelled { return }
+                // Same bookmark-first, path-fallback resolution as `PhotoAsset.resolvedURL()`,
+                // done here off the main thread — resolving a bookmark touches the file system.
+                var url = URL(fileURLWithPath: target.path)
+                if let bookmark = target.bookmark {
+                    var isStale = false
+                    if let resolved = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) {
+                        url = resolved
+                    }
+                }
+                if let image = ThumbnailProvider.thumbnail(for: url, maxPixelSize: maxPixelSize) {
+                    ThumbnailCache.shared.setImage(image, for: target.key)
+                }
+            }
+        }
     }
 
     private func handleKeyPress(_ press: KeyPress, assets: [PhotoAsset], idx: Int) -> KeyPress.Result {
@@ -155,7 +212,7 @@ struct CullingPresentationView: View {
         if let rating = Int(press.characters), (0...5).contains(rating), press.modifiers.isEmpty {
             current.rating = rating
             persistSidecars(for: current)
-            onDataChanged()
+            hasPendingDataChange = true
             return .handled
         }
 
@@ -163,17 +220,17 @@ struct CullingPresentationView: View {
         case "p":
             current.flag = current.flag == .pick ? .none : .pick
             persistSidecars(for: current)
-            onDataChanged()
+            hasPendingDataChange = true
             return .handled
         case "r":
             current.flag = current.flag == .reject ? .none : .reject
             persistSidecars(for: current)
-            onDataChanged()
+            hasPendingDataChange = true
             return .handled
         case "u":
             current.flag = .none
             persistSidecars(for: current)
-            onDataChanged()
+            hasPendingDataChange = true
             return .handled
         case "s":
             if let startIndex = sceneMarkStartIndex {
@@ -198,9 +255,12 @@ struct CullingPresentationView: View {
 private struct CullingMainImage: View {
     let asset: PhotoAsset
 
+    static let cacheSuffix = "#culling-preview"
+    static let maxPixelSize = 2048
+
     @State private var image: CGImage?
 
-    private var cacheKey: String { asset.filePath + "#culling-preview" }
+    private var cacheKey: String { asset.filePath + Self.cacheSuffix }
 
     var body: some View {
         ZStack {
@@ -240,15 +300,21 @@ private struct CullingMainImage: View {
         }
     }
 
+    /// Usually a cache hit, thanks to `CullingPresentationView.prefetchNeighbors`. On a miss, shows
+    /// the grid's small cached thumbnail scaled up straight away — rather than leaving the
+    /// *previous* photo on screen (this view keeps its identity across moves) or flashing a spinner
+    /// — then swaps in the large decode when it lands, unless the user has already moved on.
     private func load() async {
         if let cached = ThumbnailCache.shared.image(for: cacheKey) {
             image = cached
             return
         }
+        image = ThumbnailCache.shared.image(for: asset.filePath)
         let url = asset.resolvedURL()
         let loaded = await Task.detached(priority: .userInitiated) {
-            ThumbnailProvider.thumbnail(for: url, maxPixelSize: 2048)
+            ThumbnailProvider.thumbnail(for: url, maxPixelSize: CullingMainImage.maxPixelSize)
         }.value
+        guard !Task.isCancelled else { return }
         if let loaded {
             ThumbnailCache.shared.setImage(loaded, for: cacheKey)
             image = loaded

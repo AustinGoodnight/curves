@@ -43,6 +43,10 @@ struct VerticalCircleSlider: View {
     /// Where inside the thumb the drag grabbed it, so the thumb doesn't jump its own center to the
     /// pointer on mouse-down — 0 for a click on the bare track, which still jumps there.
     @State private var grabOffset: CGFloat = 0
+    /// This control's identity as an arrow-key nudge target — see `ControlNudge`.
+    @State private var nudgeID = UUID()
+    /// Optional so a preview/gallery host without the app's color store still renders.
+    @Environment(ColorSchemeStore.self) private var uiColors: ColorSchemeStore?
 
     private let trackWidth: CGFloat = 24
     // Recessed inside the track, not overflowing past it — matches `MinimalSlider`'s own thumb.
@@ -53,7 +57,13 @@ struct VerticalCircleSlider: View {
     /// A little larger than the thumb itself, so a grab near its edge still counts as grabbing it.
     private let thumbGrabRadius: CGFloat = 10
 
+    private var nudge: ControlNudge.Handler {
+        ControlNudge.linearHandler(value: $value, range: range)
+    }
+
     var body: some View {
+        let isNudgeTarget = ControlNudge.shared.activeID == nudgeID
+        let _ = ControlNudge.shared.refresh(nudgeID, handler: nudge)
         GeometryReader { geo in
             let height = geo.size.height
             let thumbY = (1 - fraction(for: value)) * height
@@ -77,6 +87,7 @@ struct VerticalCircleSlider: View {
                         .frame(width: diamondSide, height: diamondSide)
                         .rotationEffect(.degrees(45))
                         .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
+                        .nudgeRing(isNudgeTarget, diameter: diamondSide, color: uiColors?.accentColor ?? .accentColor)
                         .offset(y: thumbY - diamondSide / 2)
                 } else {
                     Circle()
@@ -84,6 +95,7 @@ struct VerticalCircleSlider: View {
                         .overlay(Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.75))
                         .frame(width: thumbDiameter, height: thumbDiameter)
                         .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
+                        .nudgeRing(isNudgeTarget, diameter: thumbDiameter, color: uiColors?.accentColor ?? .accentColor)
                         .offset(y: thumbY - thumbDiameter / 2)
                 }
             }
@@ -92,6 +104,7 @@ struct VerticalCircleSlider: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
                         if previousDragY == nil {
+                            ControlNudge.shared.activate(nudgeID, handler: nudge)
                             let thumbY = (1 - fraction(for: value)) * height
                             let offset = thumbY - drag.startLocation.y
                             grabOffset = abs(offset) <= thumbGrabRadius ? offset : 0
@@ -118,6 +131,7 @@ struct VerticalCircleSlider: View {
             )
         }
         .frame(width: trackWidth)
+        .onDisappear { ControlNudge.shared.deactivate(nudgeID) }
     }
 
     /// A slightly off-center highlight (rather than a flat, uniform white fill) — reads as a

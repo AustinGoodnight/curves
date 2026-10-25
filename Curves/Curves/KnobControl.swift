@@ -20,6 +20,8 @@ struct KnobControl: View {
     var diameter: CGFloat = 52
 
     @State private var previousDragY: CGFloat? = nil
+    /// This control's identity as an arrow-key nudge target — see `ControlNudge`.
+    @State private var nudgeID = UUID()
     @Environment(ColorSchemeStore.self) private var uiColors
 
     /// Standard hardware-knob sweep: 270° of travel with a 90° gap centered at the bottom (6
@@ -56,7 +58,13 @@ struct KnobControl: View {
         return CGSize(width: radius * CGFloat(cos(angleRadians)), height: radius * CGFloat(sin(angleRadians)))
     }
 
+    private var nudge: ControlNudge.Handler {
+        ControlNudge.linearHandler(value: $value, range: range)
+    }
+
     var body: some View {
+        let isNudgeTarget = ControlNudge.shared.activeID == nudgeID
+        let _ = ControlNudge.shared.refresh(nudgeID, handler: nudge)
         ZStack {
             Circle()
                 .strokeBorder(Color.white.opacity(0.25), lineWidth: 1)
@@ -78,13 +86,16 @@ struct KnobControl: View {
                 .overlay(Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.75))
                 .frame(width: diameter * 0.16, height: diameter * 0.16)
                 .shadow(color: .black.opacity(0.4), radius: 1.5, y: 1)
+                .nudgeRing(isNudgeTarget, diameter: diameter * 0.16, color: uiColors.accentColor)
                 .offset(thumbOffset)
         }
         .frame(width: diameter, height: diameter)
         .contentShape(Circle())
+        .onDisappear { ControlNudge.shared.deactivate(nudgeID) }
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { drag in
+                    if previousDragY == nil { ControlNudge.shared.activate(nudgeID, handler: nudge) }
                     let previous = previousDragY ?? drag.startLocation.y
                     let factor = NSEvent.modifierFlags.contains(.shift) ? fineFactor * 0.3 : fineFactor
                     let deltaFraction = ((previous - drag.location.y) / diameter) * factor

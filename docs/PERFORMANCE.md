@@ -219,3 +219,48 @@ found together (fixed in `control-responsiveness`):
 Separately, the thumbs themselves used to snap their *center* to the pointer on mouse-down, so
 grabbing one a few points off-center nudged the value before the drag even started. Each control
 now keeps a grab offset (`MinimalSlider`, the vertical faders, the color wheel puck).
+
+## Known performance trap: per-keypress work in the culling view
+
+The full-screen culling view (`CullingPresentationView`) lagged on every arrow and every
+rating/flag key for the same root cause as incident #6 above, one level removed: each arrow wrote
+`store.selection`, which fires `ContentView`'s `onChange(of: selection)` →
+`refreshSelectionDerivedState(allAssets:…)`, and each rating/flag key called `onDataChanged` →
+`refreshFilteredAssets(allAssets:…)` — both reading `@Query var allAssets` (~250ms) per keypress.
+**Fix:** the culling view keeps its position in local `@State` only and syncs `selection` and
+re-filters once, in `.onDisappear`. Rule: a high-frequency interaction must not write any
+`DetailStore` property that a `ContentView` `onChange` handler reacts to with a library-wide read.
+Its large previews are also prefetched (two either side) so arrowing lands on a cached image.
+
+## The session grid is AppKit (`PhotoCollectionGrid`), and why
+
+Scrolling a wide grid (8–19 columns) lagged in proportion to how many cells were on screen.
+A Time Profiler capture (`xcrun xctrace record --template 'Time Profiler' --attach <pid>`, then
+`xctrace export` and aggregate main-thread backtraces) showed <1% of main-thread time in app code;
+the rest was SwiftUI's `ScrollView { LazyVGrid }` itself: laying out every visible cell per scroll
+frame (~30%), hit-testing the whole grid's view tree on each scroll step (~15%), per-cell hover
+tracking areas (~13%), and per-cell AppKit backing views (~14% — `ProgressView` spinners and
+`.thinMaterial` badges are each a real `NSView`). None of that is reachable from app code.
+
+**Fix:** `CullingGridView` now renders through `PhotoCollectionGrid`, an `NSCollectionView` whose
+reusable items each host one SwiftUI `PhotoThumbnailCell`. Main-thread busy time while scrolling
+went from ~31s to ~7s per 45s of scrolling. Rules that keep it fast:
+
+- **Cells are `Equatable` and compare only what they draw** (asset identity, selection, badge,
+  scene border, hover) — never closures, which are rebuilt on every pass. Without that, every
+  selection change re-ran every live cell (~290 → 210–430ms per click).
+- **Never `.id(asset.id)` a reused cell.** That rebuilds its whole SwiftUI graph on every reuse.
+  The cell tracks which photo its loaded thumbnail belongs to (`loadedPath`) instead.
+- **Read `ThumbnailCache` synchronously while drawing**, so cached thumbnails draw in the first pass.
+- **Thumbnail decodes run structured inside the cell's `.task`** (not `Task.detached`), so they're
+  cancelled when a cell scrolls away; `kCGImageSourceShouldCacheImmediately` decodes them there
+  rather than lazily on first draw (main thread).
+- **One hover tracking area for the whole grid** (`GridCollectionView`), passed to cells as
+  `externalHover` — not `.onHover` per cell.
+- **No per-cell AppKit-backed SwiftUI views** (spinners, materials) in grid cells.
+- `ThumbnailCache` is bounded by decoded bytes (~512MB), not just count — at ~1MB per thumbnail,
+  a count limit alone let a big library keep ~2GB of bitmaps resident.
+
+Selection follows the same `@Query` rule as everything else: `refreshSelectionDerivedState()` looks
+selected photos up in `filteredAssets`, and a rating/flag change re-filters `filteredAssets` itself
+(`refilterAfterRatingOrFlagChange()`) instead of re-reading `allAssets`.

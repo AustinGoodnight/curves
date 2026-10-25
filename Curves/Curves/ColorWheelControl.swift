@@ -39,10 +39,36 @@ struct ColorWheelControl: View {
     /// click elsewhere on the wheel, which still jumps the puck there.
     @State private var puckGrabOffset: CGSize = .zero
     @State private var previousArcTheta: Double? = nil
+    /// Arrow-key nudge identities (see `ControlNudge`) — the puck (hue/chroma, arrows move it in
+    /// the direction pressed) and the luminance arc are separate targets.
+    @State private var puckNudgeID = UUID()
+    @State private var arcNudgeID = UUID()
     @Environment(ColorSchemeStore.self) private var uiColors
     private let fineFactor: CGFloat = 0.2
 
+    /// Moves the puck 1% of the wheel's radius per press (times `scale`) in the arrow's direction.
+    private var puckNudge: ControlNudge.Handler {
+        { dx, dy, scale in
+            let step = diameter / 2 * 0.01 * CGFloat(scale)
+            applyPuckPosition(CGSize(width: puckOffset.width + CGFloat(dx) * step, height: puckOffset.height + CGFloat(dy) * step))
+            reenable()
+            onChange()
+        }
+    }
+
+    private var arcNudge: ControlNudge.Handler {
+        let linear = ControlNudge.linearHandler(value: $luminance, range: luminanceRange)
+        return { dx, dy, scale in
+            linear(dx, dy, scale)
+            reenable()
+            onChange()
+        }
+    }
+
     var body: some View {
+        let nudgeTarget = ControlNudge.shared.activeID
+        let _ = ControlNudge.shared.refresh(puckNudgeID, handler: puckNudge)
+        let _ = ControlNudge.shared.refresh(arcNudgeID, handler: arcNudge)
         VStack(spacing: controlSubtitleSpacing) {
             HStack(spacing: 4) {
                 Text(title)
@@ -103,17 +129,25 @@ struct ColorWheelControl: View {
                             puckOffset: puckOffset, puckDiameter: puckDiameter
                         )
                     }
+                    Color.clear
+                        .frame(width: puckDiameter, height: puckDiameter)
+                        .nudgeRing(nudgeTarget == puckNudgeID, diameter: puckDiameter, color: uiColors.accentColor)
+                        .offset(puckOffset)
                 }
                 .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
                 .gesture(dragGesture)
                 .simultaneousGesture(TapGesture(count: 2).onEnded(reset))
 
-                arcThumb
+                arcThumb(isNudgeTarget: nudgeTarget == arcNudgeID)
                     .allowsHitTesting(false)
             }
             .frame(width: containerSize, height: containerSize)
             .opacity(isEnabled?.wrappedValue == false ? 0.4 : 1)
+            .onDisappear {
+                ControlNudge.shared.deactivate(puckNudgeID)
+                ControlNudge.shared.deactivate(arcNudgeID)
+            }
             // A plain `.overlay` rather than a shared `ZStack(alignment:)` — the arc `Path`
             // shapes above render correctly only under this `ZStack`'s *default* `.center`
             // alignment (their own drawn coordinates already assume that placement); changing
@@ -231,7 +265,7 @@ struct ColorWheelControl: View {
             .stroke(uiColors.accentColor, style: StrokeStyle(lineWidth: 6, lineCap: .round))
     }
 
-    private var arcThumb: some View {
+    private func arcThumb(isNudgeTarget: Bool) -> some View {
         let p = arcPoint(angleDegrees: arcAngle(forFraction: luminanceFraction(luminance)))
         // Same outlined dot as the curve editors' points; accent-colored and larger mid-drag.
         let isDragging = previousArcTheta != nil
@@ -239,12 +273,14 @@ struct ColorWheelControl: View {
             .fill(isDragging ? uiColors.accentColor : Color.white)
             .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 1))
             .frame(width: isDragging ? 11 : 8, height: isDragging ? 11 : 8)
+            .nudgeRing(isNudgeTarget, diameter: isDragging ? 11 : 8, color: uiColors.accentColor)
             .position(p)
     }
 
     private var arcDragGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { drag in
+                if previousArcTheta == nil { ControlNudge.shared.activate(arcNudgeID, handler: arcNudge) }
                 let center = containerSize / 2
                 let dx: Double = Double(drag.location.x - center)
                 let dy: Double = Double(drag.location.y - center)
@@ -312,6 +348,7 @@ struct ColorWheelControl: View {
             .onChanged { value in
                 let center = CGPoint(x: diameter / 2, y: diameter / 2)
                 if previousPuckLocation == nil {
+                    ControlNudge.shared.activate(puckNudgeID, handler: puckNudge)
                     let offset = CGSize(
                         width: puckOffset.width - (value.startLocation.x - center.x),
                         height: puckOffset.height - (value.startLocation.y - center.y)

@@ -92,26 +92,27 @@ final class DetailStore {
     var pendingSceneAssetIDs: Set<UUID> = []
 
     /// The single session shared by every currently-selected asset, or `nil` if the selection is
-    /// empty or spans more than one session — see `refreshSelectionDerivedState`.
+    /// empty or spans more than one session — see `refreshSelectionDerivedState`. Only ever read
+    /// from action closures (new scene, ⌘S scene picker), never a `body`.
     var commonSessionForSelection: Session?
-    var scenesInCommonSession: [PhotoScene] = []
 
-    /// Cached, not computed — call only from `ContentView`'s `.onChange(of: selection)`/
-    /// `.onChange(of: editingAsset)`.
-    func refreshSelectionDerivedState(allAssets: [PhotoAsset], scenes: [PhotoScene]) {
+    /// Cached, not computed — called from `SelectionChangeObserver` and `ContentView`'s
+    /// `.onChange(of: editingAsset)`. Looks the selected photos up in `filteredAssets` (the grid's
+    /// own cached list, which every selectable photo is in) rather than `ContentView`'s
+    /// `@Query var allAssets`: reading that query costs ~250ms on a 1700-photo library (see
+    /// docs/PERFORMANCE.md), and this runs on every click and arrow key in the grid — it was the
+    /// constant delay on selection.
+    func refreshSelectionDerivedState() {
         guard editingAsset == nil, !selection.isEmpty else {
             commonSessionForSelection = nil
-            scenesInCommonSession = []
             return
         }
-        let selected = allAssets.filter { selection.contains($0.id) }
+        let selected = filteredAssets.filter { selection.contains($0.id) }
         guard let first = selected.first?.session, selected.allSatisfy({ $0.session?.id == first.id }) else {
             commonSessionForSelection = nil
-            scenesInCommonSession = []
             return
         }
         commonSessionForSelection = first
-        scenesInCommonSession = scenes.filter { $0.session?.id == first.id }
     }
 
     /// The rating/flag/file-type filters, independent of the scene/session scoping
@@ -144,6 +145,20 @@ final class DetailStore {
         result = result.filter { passesActiveFilters($0) }
         result.sort(by: sortsBefore)
         filteredAssets = result
+        rebuildDisplayItems()
+        rebuildFilmstripItems()
+    }
+
+    /// After a rating/flag change from the grid or culling view. Those can only drop photos out of
+    /// the current list (an active rating/flag filter) or reorder it (Highest Rated sort) — never
+    /// add one — so this re-filters `filteredAssets` itself rather than calling
+    /// `refreshFilteredAssets(allAssets:…)`: that needs `ContentView`'s `@Query var allAssets`, and
+    /// reading it costs ~250ms on a 1700-photo library (docs/PERFORMANCE.md), which had every
+    /// rating key in the grid taking ~500ms. With no rating/flag filter and no rating sort, nothing
+    /// about the list changes at all, so it's a no-op — the cells pick up the new value on their own.
+    func refilterAfterRatingOrFlagChange() {
+        guard ratingFilter > 0 || flagFilter != nil || sortOption == .ratingDesc else { return }
+        filteredAssets = filteredAssets.filter { passesActiveFilters($0) }.sorted(by: sortsBefore)
         rebuildDisplayItems()
         rebuildFilmstripItems()
     }
@@ -317,6 +332,19 @@ enum SortOption: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Reacts to `DetailStore.selection` from its own tiny `body`, so the read that `.onChange(of:)`
+/// needs registers here instead of on `ContentView` — attached there, every click in the grid
+/// re-ran `ContentView`'s entire body (toolbar, sidebar, and the grid's construction, which reads
+/// `@Query var allAssets`).
+struct SelectionChangeObserver: View {
+    let store: DetailStore
+
+    var body: some View {
+        Color.clear
+            .onChange(of: store.selection) { _, _ in store.refreshSelectionDerivedState() }
+    }
+}
+
 /// "Sessions": a click selects, for rating/flagging/stacking/scene-assigning. "Edit": a click
 /// opens the editor immediately, one photo at a time. See `CullingGridView.isEditMode`'s doc
 /// comment for the tradeoff between the two.
@@ -362,7 +390,7 @@ struct GridPane: View, Equatable {
             onGroupStack: onGroupStack,
             onUnstack: onUnstack,
             onOpenEditor: onOpenEditor,
-            onDataChanged: { store.refreshFilteredAssets(allAssets: allAssets, selectedScene: selectedScene, selectedSession: selectedSession) },
+            onDataChanged: { store.refilterAfterRatingOrFlagChange() },
             onToggleStack: { id, expand in store.setStackExpanded(id, expanded: expand) }
         )
         .overlay {

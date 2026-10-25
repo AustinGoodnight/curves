@@ -71,9 +71,12 @@ struct ContentView: View {
     /// split.
     var body: some View {
         rootView
-            .onChange(of: detailStore.selection) { _, _ in detailStore.refreshSelectionDerivedState(allAssets: allAssets, scenes: scenes) }
+            // Selection changes are handled by `SelectionChangeObserver` (see its doc comment), not
+            // an `.onChange(of: detailStore.selection)` here — that would read `selection` in this
+            // body and re-run all of it on every click.
+            .background { SelectionChangeObserver(store: detailStore) }
             .onChange(of: detailStore.editingAsset) { _, newValue in
-                detailStore.refreshSelectionDerivedState(allAssets: allAssets, scenes: scenes)
+                detailStore.refreshSelectionDerivedState()
                 detailStore.rebuildFilmstripItems()
                 updateSidebarVisibility()
                 // Keeps the toolbar's Sessions/Edit switcher truthful when the editor opens or
@@ -210,7 +213,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $detailStore.isShowingScenePicker) {
             ScenePickerSheet(
-                scenes: detailStore.scenesInCommonSession,
+                // Filtered here, when the sheet opens — not cached on every selection change, which
+                // would mean reading `@Query var scenes` per click.
+                scenes: scenes.filter { $0.session?.id == detailStore.commonSessionForSelection?.id },
                 newSceneName: $detailStore.quickSceneName,
                 onPick: { scene in
                     addSelected(to: scene)
@@ -440,7 +445,7 @@ struct ContentView: View {
             CullingPresentationView(
                 store: detailStore,
                 onOpenEditor: openEditor,
-                onDataChanged: { detailStore.refreshFilteredAssets(allAssets: allAssets, selectedScene: selectedScene, selectedSession: selectedSession) },
+                onDataChanged: { detailStore.refilterAfterRatingOrFlagChange() },
                 onCreateScene: beginSceneCreation
             )
         } else {

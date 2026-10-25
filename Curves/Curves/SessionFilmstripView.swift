@@ -66,8 +66,9 @@ struct CompactPhotoThumbnail: View {
 /// height — no `GeometryReader` needed to read back an available width.
 ///
 /// Also where photos get culled without leaving the editor: hovering shows a star/pick/reject bar
-/// along the bottom (`cullingBar`), the same actions sit in the right-click menu, and a rejected
-/// photo dims the way it does in the grid. Each change writes straight to the asset and its
+/// along the bottom (`cullingBar`), the grid's culling keys (0–5, P, R/X, U) act on the hovered
+/// photo (`FilmstripHover`), the same actions sit in the right-click menu, and a rejected photo
+/// dims the way it does in the grid. Each change writes straight to the asset and its
 /// sidecar, same as the grid's keyboard shortcuts (`CullingGridView.handleKeyPress`). The filmstrip
 /// list itself isn't rebuilt on a change, so a photo stays put even when it no longer matches an
 /// active rating/flag filter — it drops out the next time the list rebuilds, rather than vanishing
@@ -125,7 +126,11 @@ private struct FilmstripThumbnail: View {
         .overlay(alignment: .bottomLeading) { if !isHovering { stackBadge } }
         .overlay(alignment: .topTrailing) { flagBadge }
         .overlay(alignment: .bottom) { cullingBar }
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            isHovering = hovering
+            FilmstripHover.shared.setHovering(asset, hovering)
+        }
+        .onDisappear { FilmstripHover.shared.setHovering(asset, false) }
         .contextMenu { cullingMenu }
         .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
             (thumbnail, unavailability) = await loadCachedThumbnail(for: asset)

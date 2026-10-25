@@ -48,15 +48,11 @@ struct CullingGridView: View {
     /// scaling fixes above landed. A mouse click can only ever land on a cell that's already
     /// visible on screen, so there's never a reason to re-center the scroll view for one; that
     /// behavior only matters for keyboard navigation, which can move focus off-screen.
-    @State private var scrollTarget: UUID?
+    @State private var scrollRequest: PhotoCollectionGrid.ScrollRequest?
     @Environment(ColorSchemeStore.self) private var uiColors
     @FocusState private var isFocused: Bool
 
     private let spacing: CGFloat = 12
-
-    private var gridColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: spacing), count: max(columnCount, 1))
-    }
 
     /// Only ever called from action closures (`.onAppear`, `handleClick`, `handleKeyPress`), never
     /// from `body` itself — see `displayItems`'s doc comment for why that distinction matters. This
@@ -71,23 +67,19 @@ struct CullingGridView: View {
         }
     }
 
+    /// The grid itself is AppKit (`PhotoCollectionGrid`, see its doc comment for why); this view
+    /// supplies the cells and keeps the keyboard handling, which needs SwiftUI focus.
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVGrid(columns: gridColumns, spacing: spacing) {
-                    ForEach(Array(displayItems.enumerated()), id: \.element.id) { index, item in
-                        cell(for: item, at: index, in: displayItems)
-                    }
-                }
-                .padding(spacing)
-            }
-            .onChange(of: scrollTarget) { _, newValue in
-                if let newValue {
-                    withAnimation { proxy.scrollTo(newValue, anchor: .center) }
-                }
-            }
-            .background(uiColors.workspaceBackground)
-        }
+        let items = displayItems
+        PhotoCollectionGrid(
+            items: items,
+            columnCount: columnCount,
+            spacing: spacing,
+            backgroundColor: uiColors.workspaceBackground,
+            scrollRequest: scrollRequest,
+            makeCell: { item, index, isHovered in cell(for: item, at: index, in: items, isHovered: isHovered) },
+            onTap: { item in tap(item.clickableAssetID, open: asset(for: item)) }
+        )
         .onAppear {
             if selection.isEmpty, let first = clickableIDsInOrder.first {
                 selection = [first]
@@ -95,9 +87,18 @@ struct CullingGridView: View {
             }
         }
         .focusable()
+        .focusEffectDisabled()
         .focused($isFocused)
         .onAppear { isFocused = true }
         .onKeyPress(action: handleKeyPress)
+    }
+
+    private func asset(for item: DisplayItem) -> PhotoAsset {
+        switch item {
+        case .single(let asset): asset
+        case .stackCover(_, let cover, _): cover
+        case .stackMember(let asset, _, _): asset
+        }
     }
 
     /// Which scene (if any) the item at `index` belongs to — used both directly and to compare a
@@ -162,43 +163,38 @@ struct CullingGridView: View {
 
     /// In Sessions mode a click only selects — opening a photo is the hover-revealed edit button
     /// (`PhotoThumbnailCell.onOpenEditor`) or Return. In Edit mode a click also opens the editor
-    /// immediately. Either way this is exactly one tap gesture per cell, never a single-tap
-    /// stacked alongside a `.onTapGesture(count: 2)` on the same view — two exclusive tap-count
-    /// recognizers on one view forces SwiftUI to hold the single-click action until the double-
-    /// click disambiguation window expires, which is what made every click feel laggy before.
-    @ViewBuilder
-    private func cell(for item: DisplayItem, at index: Int, in items: [DisplayItem]) -> some View {
+    /// immediately. The click itself is one tap gesture per item (`GridCellHost`), never a single
+    /// tap stacked alongside a double-tap on the same view — two exclusive tap-count recognizers
+    /// force SwiftUI to hold the single-click action until the double-click window expires, which
+    /// is what made every click feel laggy once before.
+    private func cell(for item: DisplayItem, at index: Int, in items: [DisplayItem], isHovered: Bool) -> PhotoThumbnailCell {
         let sceneBorder = sceneBorderInfo(at: index, in: items)
         switch item {
         case .single(let asset):
-            PhotoThumbnailCell(
+            return PhotoThumbnailCell(
                 asset: asset, isSelected: selection.contains(asset.id), sceneBorder: sceneBorder,
-                onOpenEditor: { onOpenEditor(asset) }
+                onOpenEditor: { onOpenEditor(asset) }, externalHover: isHovered
             )
-            .id(asset.id)
-            .onTapGesture { tap(asset.id, open: asset) }
         case .stackCover(let stack, let cover, let count):
-            PhotoThumbnailCell(
+            return PhotoThumbnailCell(
                 asset: cover,
                 isSelected: selection.contains(cover.id),
                 stackBadge: .collapsed(count: count),
                 onToggleStack: { onToggleStack(stack.id, true) },
                 sceneBorder: sceneBorder,
-                onOpenEditor: { onOpenEditor(cover) }
+                onOpenEditor: { onOpenEditor(cover) },
+                externalHover: isHovered
             )
-            .id(cover.id)
-            .onTapGesture { tap(cover.id, open: cover) }
         case .stackMember(let asset, let position, let total):
-            PhotoThumbnailCell(
+            return PhotoThumbnailCell(
                 asset: asset,
                 isSelected: selection.contains(asset.id),
                 stackBadge: .expandedMember(position: position, total: total),
                 onToggleStack: position == 1 ? { collapseStack(containing: asset) } : nil,
                 sceneBorder: sceneBorder,
-                onOpenEditor: { onOpenEditor(asset) }
+                onOpenEditor: { onOpenEditor(asset) },
+                externalHover: isHovered
             )
-            .id(asset.id)
-            .onTapGesture { tap(asset.id, open: asset) }
         }
     }
 
@@ -245,8 +241,8 @@ struct CullingGridView: View {
             lastClickedID = target
         }
         // Arrow-key navigation can move focus off-screen, unlike a mouse click — this is the one
-        // path that's allowed to trigger the animated re-center scroll.
-        scrollTarget = target
+        // path that scrolls (only as far as needed to bring the item into view).
+        scrollRequest = PhotoCollectionGrid.ScrollRequest(assetID: target)
     }
 
     private func targetAssets(for ids: Set<UUID>) -> [PhotoAsset] {

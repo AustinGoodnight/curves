@@ -18,7 +18,9 @@ import SwiftUI
 /// actual optional field). Holding Shift while dragging switches from absolute (click-anywhere-
 /// to-jump) positioning to relative fine movement at `fineFactor` sensitivity, computed from the
 /// immediately preceding drag event rather than the gesture's start — so Shift can be pressed or
-/// released mid-drag and it still tracks correctly from wherever the pointer currently is.
+/// released mid-drag and it still tracks correctly from wherever the pointer currently is. Once
+/// dragged or clicked, the arrow keys nudge it (see `ControlNudge`); an accent ring on the thumb
+/// marks it as the target.
 struct MinimalSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -54,6 +56,8 @@ struct MinimalSlider: View {
     /// Where inside the thumb the drag grabbed it, so the thumb doesn't jump its own center to the
     /// pointer on mouse-down — 0 for a click on the bare track, which still jumps there.
     @State private var grabOffset: CGFloat = 0
+    /// This control's identity as an arrow-key nudge target — see `ControlNudge`.
+    @State private var nudgeID = UUID()
     @Environment(ColorSchemeStore.self) private var uiColors
 
     // 24, not 18 — this is the track's actual visible size from before the thumb/fill rework
@@ -69,7 +73,13 @@ struct MinimalSlider: View {
     /// A little larger than the thumb itself, so a grab near its edge still counts as grabbing it.
     private let thumbGrabRadius: CGFloat = 10
 
+    private var nudge: ControlNudge.Handler {
+        ControlNudge.linearHandler(value: $value, range: range)
+    }
+
     var body: some View {
+        let isNudgeTarget = ControlNudge.shared.activeID == nudgeID
+        let _ = ControlNudge.shared.refresh(nudgeID, handler: nudge)
         GeometryReader { geo in
             let width = geo.size.width
             let thumbX = fraction(for: value) * width
@@ -80,6 +90,7 @@ struct MinimalSlider: View {
                     tickMarks(width: width)
                 }
                 thumb
+                    .nudgeRing(isNudgeTarget, diameter: thumbDiameter, color: uiColors.accentColor)
                     .offset(x: thumbX - thumbDiameter / 2)
             }
             .contentShape(Rectangle())
@@ -87,6 +98,7 @@ struct MinimalSlider: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
                         if previousDragX == nil {
+                            ControlNudge.shared.activate(nudgeID, handler: nudge)
                             let thumbX = fraction(for: value) * width
                             let offset = thumbX - drag.startLocation.x
                             grabOffset = abs(offset) <= thumbGrabRadius ? offset : 0
@@ -116,6 +128,7 @@ struct MinimalSlider: View {
         // `trackHeight`, not `thumbDiameter` — the thumb sits recessed inside the track, not
         // overflowing past it, so the track determines this control's footprint.
         .frame(height: trackHeight)
+        .onDisappear { ControlNudge.shared.deactivate(nudgeID) }
     }
 
     /// `.capsule`: a fill *darker* than the surrounding background (`uiColors.recessedTrackBackground`,

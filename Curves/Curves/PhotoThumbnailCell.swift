@@ -1,7 +1,7 @@
 import SwiftUI
 import PhotoCatalog
 
-enum StackBadge {
+enum StackBadge: Equatable {
     case collapsed(count: Int)
     case expandedMember(position: Int, total: Int)
 }
@@ -24,7 +24,7 @@ func sceneBorderColor(for scene: PhotoScene) -> Color {
 /// plus, on one cell per group, a name label on top. `CullingGridView` computes this per cell —
 /// only it knows a cell's scene and its neighbors — `PhotoThumbnailCell` just draws whatever it's
 /// told.
-struct SceneBorderInfo {
+struct SceneBorderInfo: Equatable {
     /// How `SceneMatShape` should draw one corner of a cell's mat, decided from that corner's two
     /// adjacent edges and its diagonal neighbor (all same-scene checks, computed in
     /// `CullingGridView.sceneBorderInfo`):
@@ -142,19 +142,48 @@ private struct SceneMatShape: Shape {
     }
 }
 
-struct PhotoThumbnailCell: View {
+struct PhotoThumbnailCell: View, Equatable {
     @Bindable var asset: PhotoAsset
     let isSelected: Bool
     var stackBadge: StackBadge? = nil
     var onToggleStack: (() -> Void)? = nil
     var sceneBorder: SceneBorderInfo? = nil
     var onOpenEditor: (() -> Void)? = nil
+    /// Hover supplied by the container instead of tracked by this cell — `PhotoCollectionGrid`
+    /// passes one, from a single tracking area over the whole grid, so the grid doesn't pay for a
+    /// tracking area per visible cell (profiled at ~13% of scroll time). `nil` keeps the cell's own
+    /// `.onHover`, for any other host.
+    var externalHover: Bool? = nil
 
     @State private var thumbnail: CGImage?
+    /// Which photo `thumbnail`/`unavailability` belong to. A grid item is reused for different
+    /// photos (`PhotoCollectionGrid`), keeping this view's state, so anything loaded for the
+    /// previous photo must never be shown for the new one — tracking it here, rather than resetting
+    /// all state with `.id(asset.id)`, lets a reused cell keep its SwiftUI graph and just update
+    /// values (rebuilding the graph on every reuse was a large share of scroll time).
+    @State private var loadedPath: String?
     /// Set when the thumbnail load failed — replaces the spinner, which would otherwise spin
     /// forever for a file that's never coming (e.g. its external drive is unplugged).
     @State private var unavailability: FileAvailability?
     @State private var isHovering = false
+
+    /// Compares everything that changes what this cell draws *from its parent* and ignores the two
+    /// closures, which `CullingGridView` rebuilds on every pass. Without this (and `.equatable()`
+    /// at the call sites), every click or arrow key re-ran the body of every live cell — ~290 of
+    /// them, measured at 210–430ms per selection change — because a fresh closure always reads as
+    /// changed. The asset's own rating/flag/etc. still update the cell through Observation, which
+    /// doesn't go through this comparison at all.
+    nonisolated static func == (lhs: PhotoThumbnailCell, rhs: PhotoThumbnailCell) -> Bool {
+        lhs.asset.persistentModelID == rhs.asset.persistentModelID
+            && lhs.isSelected == rhs.isSelected
+            && lhs.stackBadge == rhs.stackBadge
+            && lhs.sceneBorder == rhs.sceneBorder
+            && (lhs.onToggleStack == nil) == (rhs.onToggleStack == nil)
+            && (lhs.onOpenEditor == nil) == (rhs.onOpenEditor == nil)
+            && lhs.externalHover == rhs.externalHover
+    }
+
+    private var showsHover: Bool { externalHover ?? isHovering }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -186,11 +215,11 @@ struct PhotoThumbnailCell: View {
                 }
                 ZStack {
                     RoundedRectangle(cornerRadius: 6).fill(Color.thumbnailMatBackground)
-                    if let thumbnail {
+                    if let thumbnail = displayedThumbnail {
                         Image(decorative: thumbnail, scale: 1)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
-                    } else if let unavailability {
+                    } else if let unavailability, loadedPath == asset.filePath {
                         VStack(spacing: 4) {
                             Image(systemName: unavailability.symbolName)
                                 .font(.title3)
@@ -200,8 +229,13 @@ struct PhotoThumbnailCell: View {
                         .foregroundStyle(.secondary)
                         .help(unavailabilityHelp(unavailability))
                     } else {
-                        ProgressView()
-                            .controlSize(.small)
+                        // A plain placeholder, not a `ProgressView`: each spinner is a real
+                        // AppKit view (`NSProgressIndicator`), and every cell scrolling into view
+                        // before its thumbnail lands created one — profiled as a large share of
+                        // scroll time, scaling with how many cells fit on screen.
+                        Image(systemName: "photo")
+                            .font(.title3)
+                            .foregroundStyle(.tertiary)
                     }
                     if asset.flag == .reject {
                         Color.black.opacity(0.35)
@@ -229,15 +263,13 @@ struct PhotoThumbnailCell: View {
             .overlay(alignment: .bottomLeading) { stackBadgeView }
             .overlay(alignment: .topLeading) { sceneNameLabel }
             .overlay(alignment: .topTrailing) { editButton }
-            .onHover { isHovering = $0 }
+            .modifier(OwnHoverTracking(isEnabled: externalHover == nil) { isHovering = $0 })
 
-            HStack(spacing: 2) {
-                ForEach(1...5, id: \.self) { star in
-                    Image(systemName: star <= asset.rating ? "star.fill" : "star")
-                        .font(.caption2)
-                        .foregroundStyle(star <= asset.rating ? .yellow : .secondary)
-                }
-            }
+            // One `Text` of five glyphs rather than five `Image` views in a `ForEach` — cheaper
+            // for every cell to lay out, which adds up across a screen of them while scrolling.
+            (Text(String(repeating: "\u{2605}", count: asset.rating)).foregroundStyle(.yellow)
+                + Text(String(repeating: "\u{2606}", count: 5 - asset.rating)).foregroundStyle(.secondary))
+                .font(.caption2)
 
             Text(asset.fileName)
                 .font(.caption2)
@@ -250,19 +282,25 @@ struct PhotoThumbnailCell: View {
         }
     }
 
+    /// Flat translucent fill behind the flag/stack badges — deliberately not `.thinMaterial`: a
+    /// material is backed by a real AppKit `NSVisualEffectView`, one per badge, created as each
+    /// cell scrolls in. Profiling showed per-cell AppKit views like that as a big share of scroll
+    /// cost in a grid with many cells on screen; a plain fill reads the same over a photo.
+    private static let badgeFill = Color.black.opacity(0.55)
+
     @ViewBuilder private var flagBadge: some View {
         switch asset.flag {
         case .pick:
             Image(systemName: "flag.fill")
                 .foregroundStyle(.green)
                 .padding(4)
-                .background(.thinMaterial, in: Circle())
+                .background(Self.badgeFill, in: Circle())
                 .padding(4)
         case .reject:
             Image(systemName: "xmark.circle.fill")
                 .foregroundStyle(.red)
                 .padding(4)
-                .background(.thinMaterial, in: Circle())
+                .background(Self.badgeFill, in: Circle())
                 .padding(4)
         case .none:
             EmptyView()
@@ -291,7 +329,7 @@ struct PhotoThumbnailCell: View {
             .font(.caption2.weight(.medium))
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .background(.thinMaterial, in: Capsule())
+            .background(Self.badgeFill, in: Capsule())
             .padding(4)
         case .expandedMember(let position, let total):
             HStack(spacing: 3) {
@@ -306,7 +344,7 @@ struct PhotoThumbnailCell: View {
             .font(.caption2.weight(.medium))
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .background(.thinMaterial, in: Capsule())
+            .background(Self.badgeFill, in: Capsule())
             .padding(4)
         case nil:
             EmptyView()
@@ -350,7 +388,7 @@ struct PhotoThumbnailCell: View {
     /// Pinned to the top-right corner alongside `flagBadge` (also top-trailing) — offset further
     /// right when a flag badge is actually showing so the two don't overlap.
     @ViewBuilder private var editButton: some View {
-        if isHovering, let onOpenEditor {
+        if showsHover, let onOpenEditor {
             Button(action: onOpenEditor) {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 13, weight: .semibold))
@@ -364,23 +402,42 @@ struct PhotoThumbnailCell: View {
         }
     }
 
+    /// This photo's loaded thumbnail, or — before `loadThumbnail()` has run for it — whatever
+    /// `ThumbnailCache` already holds, read synchronously, so a cached photo draws in the cell's
+    /// first pass instead of a placeholder pass followed by a second one once the task lands.
+    private var displayedThumbnail: CGImage? {
+        if let thumbnail, loadedPath == asset.filePath { return thumbnail }
+        return ThumbnailCache.shared.image(for: asset.filePath)
+    }
+
     private func loadThumbnail() async {
         let key = asset.filePath
         if let cached = ThumbnailCache.shared.image(for: key) {
             thumbnail = cached
             unavailability = nil
+            loadedPath = key
             return
         }
         let url = asset.resolvedURL()
-        let (image, failure) = await Task.detached(priority: .userInitiated) { () -> (CGImage?, FileAvailability?) in
-            if let image = ThumbnailProvider.thumbnail(for: url) { return (image, nil) }
-            return (nil, FileAvailability.diagnose(url))
-        }.value
+        let (image, failure) = await Self.decodeThumbnail(url)
         if let image {
             ThumbnailCache.shared.setImage(image, for: key)
-            thumbnail = image
         }
+        // Cancelled = this cell already scrolled away or was reused for another photo; the image is
+        // still cached for next time, but this view no longer wants it.
+        guard !Task.isCancelled, key == asset.filePath else { return }
+        thumbnail = image
         unavailability = failure
+        loadedPath = key
+    }
+
+    /// Runs off the main actor as part of the calling `.task` — not a detached task — so it inherits
+    /// that task's cancellation: a fast scroll past hundreds of photos skips the decodes for every
+    /// cell that's already gone by the time its turn comes, instead of decoding all of them anyway.
+    private nonisolated static func decodeThumbnail(_ url: URL) async -> (CGImage?, FileAvailability?) {
+        guard !Task.isCancelled else { return (nil, nil) }
+        if let image = ThumbnailProvider.thumbnail(for: url) { return (image, nil) }
+        return (nil, FileAvailability.diagnose(url))
     }
 
     private func unavailabilityHelp(_ availability: FileAvailability) -> String {
@@ -388,6 +445,22 @@ struct PhotoThumbnailCell: View {
         case .volumeDisconnected(let name): "“\(name)” isn’t connected. Plug it back in to load \(asset.fileName)."
         case .missing: "\(asset.fileName) isn’t at \(asset.filePath) anymore."
         case .unreadable: "\(asset.fileName) couldn’t be decoded."
+        }
+    }
+}
+
+/// `.onHover` only when the cell tracks hover itself — see `PhotoThumbnailCell.externalHover`.
+/// Leaving the modifier off entirely (not just ignoring its callback) is what skips the per-cell
+/// tracking area.
+private struct OwnHoverTracking: ViewModifier {
+    let isEnabled: Bool
+    let onHover: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.onHover(perform: onHover)
+        } else {
+            content
         }
     }
 }
