@@ -44,6 +44,9 @@ enum AppSettingsKey {
     /// `GridCellStyle` for the session grid's thumbnails — picked from Developer Mode while the
     /// candidates are compared.
     static let gridCellStyle = "gridCellStyle"
+    /// The crop tool's last-picked aspect ratio (`CropEditorOverlay.AspectOption`), preselected
+    /// when cropping a photo that has no crop yet.
+    static let cropAspect = "cropAspect"
 }
 
 /// How a session-grid thumbnail sits in its 4:3 cell (`PhotoThumbnailCell`) — candidates for

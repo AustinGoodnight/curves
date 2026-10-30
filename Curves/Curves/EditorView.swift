@@ -159,7 +159,7 @@ struct EditorView: View, Equatable {
                 // mid-drag re-ran *this* body, which rebuilt `StagesSidebarView`/
                 // `EditorSidebarView`/`ColorBalanceBarView` (closure/binding inputs SwiftUI can't
                 // prove unchanged, so all three re-diffed) once per render while the user dragged.
-                ObservationScope {
+                ObservationScope(key: imagePaneState) {
                     ZStack {
                         previewBackgroundColor
                         if let maskEditingStage, let previewImage = coordinator.previewImage {
@@ -377,6 +377,42 @@ struct EditorView: View, Equatable {
         }
     }
 
+    /// Everything `EditorView`'s own `@State` contributes to the image pane — `ObservationScope`'s
+    /// `key`, see its doc comment. O(1): identities and flags only.
+    private struct ImagePaneState: Equatable {
+        var maskEditingStage: ObjectIdentifier?
+        var gradientEditingStage: ObjectIdentifier?
+        var colorRangeEditingStage: ObjectIdentifier?
+        var objectMaskEditingStage: ObjectIdentifier?
+        var paintedFillEditing: Bool
+        var cropEditing: Bool
+        var spotRemovalEditing: Bool
+        var objectRemovalEditing: Bool
+        var jpgPreviewAsset: ObjectIdentifier?
+        var jpgPreviewImage: ObjectIdentifier?
+        var isPickingWhiteBalance: Bool
+        var previewBackgroundColor: Color
+        var activeStages: [ObjectIdentifier]
+    }
+
+    private var imagePaneState: ImagePaneState {
+        ImagePaneState(
+            maskEditingStage: maskEditingStage.map(ObjectIdentifier.init),
+            gradientEditingStage: gradientEditingStage.map(ObjectIdentifier.init),
+            colorRangeEditingStage: colorRangeEditingStage.map(ObjectIdentifier.init),
+            objectMaskEditingStage: objectMaskEditingStage.map(ObjectIdentifier.init),
+            paintedFillEditing: paintedFillEditing,
+            cropEditing: cropEditing,
+            spotRemovalEditing: spotRemovalEditing,
+            objectRemovalEditing: objectRemovalEditing,
+            jpgPreviewAsset: jpgPreviewAsset.map(ObjectIdentifier.init),
+            jpgPreviewImage: jpgPreviewImage.map(ObjectIdentifier.init),
+            isPickingWhiteBalance: isPickingWhiteBalance,
+            previewBackgroundColor: previewBackgroundColor,
+            activeStages: activeStages.map(ObjectIdentifier.init)
+        )
+    }
+
     /// Micro toolbar floating on the preview pane's own background, centered above the image —
     /// groups the two "how am I viewing this" controls that aren't part of any `Stage`'s edit
     /// values: crop/straighten (asset-level, see `cropEditing`'s doc comment) and the preview
@@ -481,7 +517,13 @@ struct EditorView: View, Equatable {
 
 /// Runs `content` inside its own `body`, so any `@Observable` property `content` reads registers
 /// a dependency on *this* small view instead of the caller — see its use in `EditorView.body`.
-private struct ObservationScope<Content: View>: View {
+///
+/// `key` must carry every piece of the caller's own `@State` that `content` reads. SwiftUI can't
+/// compare a closure, and it doesn't reliably re-run this body when only the closure's captured
+/// state changed — a closure-only scope once left the crop button setting `cropEditing` with the
+/// pane never switching to the crop editor. A changed `key` always re-runs it.
+private struct ObservationScope<Key: Equatable, Content: View>: View {
+    let key: Key
     @ViewBuilder var content: () -> Content
 
     var body: some View {

@@ -15,7 +15,7 @@ public struct CropParameters: Equatable, Sendable {
     /// but not clamped here — `CropEditorOverlay` in the app target is what constrains the UI's own
     /// slider range.
     public var angleDegrees: Double
-    /// Normalized (0...1 on both axes) crop rectangle, in the frame of the image *after* rotating by
+    /// Normalized (0...1 on both axes, top-left origin) crop rectangle, in the frame of the image *after* rotating by
     /// `angleDegrees` around its own center — i.e. exactly the rectangle a user drags directly on
     /// top of the live-rotated preview, not something expressed in the original unrotated image's
     /// coordinates. `(0,0,1,1)` (the default) is "no crop": the whole rotated frame.

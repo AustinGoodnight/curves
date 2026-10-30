@@ -10,12 +10,15 @@ public enum CropTransform {
         let extent = image.extent
         guard extent.width > 0, extent.height > 0 else { return image }
 
+        // `CropParameters` is in screen terms (y down, positive angle = clockwise, exactly what
+        // `CropEditorOverlay` draws); Core Image is y up, so both the angle and the rect's
+        // vertical position are mirrored here.
         let rotated: CIImage
         if params.angleDegrees == 0 {
             rotated = image
         } else {
             let center = CGPoint(x: extent.midX, y: extent.midY)
-            let radians = params.angleDegrees * .pi / 180
+            let radians = -params.angleDegrees * .pi / 180
             let transform = CGAffineTransform(translationX: center.x, y: center.y)
                 .rotated(by: radians)
                 .translatedBy(x: -center.x, y: -center.y)
@@ -27,7 +30,7 @@ public enum CropTransform {
 
         let pixelRect = CGRect(
             x: rotatedExtent.minX + params.rect.minX * rotatedExtent.width,
-            y: rotatedExtent.minY + params.rect.minY * rotatedExtent.height,
+            y: rotatedExtent.maxY - params.rect.maxY * rotatedExtent.height,
             width: params.rect.width * rotatedExtent.width,
             height: params.rect.height * rotatedExtent.height
         ).intersection(rotatedExtent)

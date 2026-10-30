@@ -33,15 +33,16 @@ public enum WhiteBalancePicker {
     /// Inverse of `CropTransform.apply`: maps a top-left-origin normalized point on the cropped
     /// output back to a Core Image (bottom-left origin) pixel point in the unrotated, uncropped
     /// image of `imageSize`. Mirrors that function step by step — its `rect` is normalized within
-    /// the *rotated* image's bounding box in CI space, and the rotation is about the image center.
+    /// the *rotated* image's bounding box (top-left origin), and the rotation is about the image
+    /// center, applied in CI space as `-angleDegrees`.
     public static func sourcePoint(forDisplayPoint point: CGPoint, crop: CropParameters?, imageSize: CGSize) -> CGPoint {
         let rect = crop?.rect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
-        let radians = CGFloat((crop?.angleDegrees ?? 0) * .pi / 180)
+        let radians = -CGFloat((crop?.angleDegrees ?? 0) * .pi / 180)
         let w = imageSize.width, h = imageSize.height
 
         // Display (top-left origin) → normalized position in the rotated bounding box (CI, y up).
         let rx = rect.minX + point.x * rect.width
-        let ry = rect.minY + (1 - point.y) * rect.height
+        let ry = 1 - (rect.minY + point.y * rect.height)
 
         // Rotated bounding box, centered on the image center (as `CIImage.transformed` produces).
         let rotatedW = abs(w * cos(radians)) + abs(h * sin(radians))
