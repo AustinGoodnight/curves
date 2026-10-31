@@ -30,6 +30,18 @@ public final class RawImageRenderer {
         context = CIContext()
     }
 
+    /// For one-shot batch renders (export): pass one context shared across every photo, so Core
+    /// Image's compiled kernels and Metal state carry over instead of being rebuilt per photo.
+    public init(context: CIContext) {
+        self.context = context
+    }
+
+    /// A context for a batch of single full-resolution renders. Nothing is re-rendered from the
+    /// same graph, so caching intermediates would only hold full-size buffers for nothing.
+    public static func makeBatchContext() -> CIContext {
+        CIContext(options: [.cacheIntermediates: false])
+    }
+
     /// Loads the image and captures its as-shot defaults. Tries `CIRAWFilter` first (the RAW
     /// decode path); if the file isn't a RAW format `CIRAWFilter` recognizes, falls back to a
     /// plain `CIImage(contentsOf:)` decode so standard formats (JPEG/PNG/HEIC/TIFF) still load.

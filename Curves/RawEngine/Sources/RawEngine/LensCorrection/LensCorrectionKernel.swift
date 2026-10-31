@@ -183,11 +183,83 @@ enum LensCorrectionKernel {
             Float(params.intensity)
         ]
 
-        // Distortion correction shrinks or grows the image slightly (see the "Note about PT-based
-        // distortion models" comment at the top of lensfun's own `mod-coord.cpp`), so a corrected
-        // pixel can legitimately need to sample from anywhere in the original extent — the full
-        // extent is the correct (if conservative) region-of-interest for every output region.
-        return kernel.apply(extent: extent, roiCallback: { _, _ in extent }, arguments: arguments) ?? image
+        // Each output tile needs only the source area its own pixels sample from — not the full
+        // extent. A full-extent ROI made Core Image request the whole upstream image (RAW demosaic
+        // included) for every tile of a full-resolution export, ~2-3x the frame's pixels per
+        // render, while previews (one tile) never showed it.
+        let geometry = SourceGeometry(
+            normScale: normScale, centerX: centerX, centerY: centerY, origin: extent.origin,
+            distKind: distKind, a: distA, b: distB, c: distC, autoScale: autoScale,
+            tcaKind: tcaKind, vr: tcaVr, vb: tcaVb, cr: tcaCr, cb: tcaCb, br: tcaBr, bb: tcaBb
+        )
+        return kernel.apply(extent: extent, roiCallback: { _, rect in
+            geometry.sourceRect(for: rect).intersection(extent)
+        }, arguments: arguments) ?? image
+    }
+
+    /// CPU mirror of the kernel's coordinate math, for the ROI. Every correction is radial about
+    /// the lens center and monotonic over the frame, so the source area a destination rect reads
+    /// is bounded by where its edges land; edges are sampled densely, then padded for bilinear
+    /// sampling and float slack.
+    private struct SourceGeometry {
+        let normScale, centerX, centerY: Double
+        let origin: CGPoint
+        let distKind: Float
+        let a, b, c, autoScale: Double
+        let tcaKind: Float
+        let vr, vb, cr, cb, br, bb: Double
+
+        func sourceRect(for rect: CGRect) -> CGRect {
+            guard !rect.isNull, !rect.isInfinite, rect.width > 0, rect.height > 0 else { return rect }
+            var minX = rect.minX, minY = rect.minY, maxX = rect.maxX, maxY = rect.maxY
+            func include(_ dx: Double, _ dy: Double) {
+                for point in samplePoints(destX: dx - origin.x, destY: dy - origin.y) {
+                    minX = min(minX, point.x); maxX = max(maxX, point.x)
+                    minY = min(minY, point.y); maxY = max(maxY, point.y)
+                }
+            }
+            let steps = 16
+            for i in 0...steps {
+                let t = Double(i) / Double(steps)
+                let x = rect.minX + t * rect.width
+                let y = rect.minY + t * rect.height
+                include(x, rect.minY); include(x, rect.maxY)
+                include(rect.minX, y); include(rect.maxX, y)
+            }
+            // A rect spanning the lens center's axis has its extreme radius on an edge, already
+            // sampled; the center itself maps to itself, already inside `rect`.
+            return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).insetBy(dx: -4, dy: -4)
+        }
+
+        /// Green, red and blue sample positions (pixels, origin-relative → absolute) for one
+        /// destination pixel — same steps as the kernel body.
+        private func samplePoints(destX: Double, destY: Double) -> [CGPoint] {
+            let x = (destX * normScale - centerX) * autoScale
+            let y = (destY * normScale - centerY) * autoScale
+            let ru2 = x * x + y * y
+            var poly = 1.0
+            if distKind > 0.5, distKind < 1.5 {
+                poly = a * ru2 + 1
+            } else if distKind > 1.5, distKind < 2.5 {
+                poly = 1 + a * ru2 + b * ru2 * ru2
+            } else if distKind > 2.5 {
+                let r = ru2.squareRoot()
+                poly = a * ru2 * r + b * ru2 + c * r + 1
+            }
+            let xg = x * poly, yg = y * poly
+            var scaleR = 1.0, scaleB = 1.0
+            if tcaKind > 0.5, tcaKind < 1.5 {
+                scaleR = vr; scaleB = vb
+            } else if tcaKind > 1.5 {
+                let rug2 = xg * xg + yg * yg
+                let rug = rug2.squareRoot()
+                scaleR = br * rug2 + cr * rug + vr
+                scaleB = bb * rug2 + cb * rug + vb
+            }
+            return [1, scaleR, scaleB].map { s in
+                CGPoint(x: (xg * s + centerX) / normScale + origin.x, y: (yg * s + centerY) / normScale + origin.y)
+            }
+        }
     }
 
     /// A simplified stand-in for lensfun's own `GetAutoScale` (`mod-coord.cpp`): the smallest

@@ -329,8 +329,9 @@ final class ProcessExportController {
                 var failed = 0
                 var folders: [URL] = []
                 var completed = 0
+                let context = RawImageRenderer.makeBatchContext()
                 for job in jobs {
-                    let renderer = RawImageRenderer()
+                    let renderer = RawImageRenderer(context: context)
                     let rendered = renderer.load(url: job.sourceURL)
                         ? renderer.renderFullResolution(baseParams: job.baseParams, stageStack: job.stageParams, maxLongEdge: renderLongEdge)
                         : nil

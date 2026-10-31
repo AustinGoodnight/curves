@@ -31,6 +31,11 @@ enum DenoiseFilter {
         return oidnGetDeviceError(device, nil) == OIDN_ERROR_NONE ? device : nil
     }()
 
+    /// Renders the input into OIDN's buffer. One for the process, not one per call — a fresh
+    /// context recompiles every upstream kernel. No cached intermediates: each call renders a
+    /// different graph once.
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
     /// Returns `image` unchanged if `amount <= 0` (no-op), the image has no finite pixel extent,
     /// or OIDN itself is unavailable/fails — denoising is always a quality enhancement on top of
     /// an otherwise-complete render, never something the rest of the pipeline should depend on
@@ -52,7 +57,6 @@ enum DenoiseFilter {
               let bufferData = oidnGetBufferData(buffer) else { return image }
         defer { oidnReleaseBuffer(buffer) }
 
-        let context = CIContext()
         context.render(
             image, toBitmap: bufferData, rowBytes: rowByteStride,
             bounds: extent, format: .RGBAh, colorSpace: workingColorSpace
