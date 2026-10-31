@@ -15,7 +15,7 @@ import PhotoCatalog
 ///
 /// Called from `EditorRenderCoordinator.onSettledRender`, which only fires for a settled (non-draft)
 /// render — see that property's doc comment for why a draft mid-drag render must never trigger this.
-func updateSessionThumbnail(for filePath: String, from renderedImage: CGImage) {
+func updateSessionThumbnail(for key: String, from renderedImage: CGImage) {
     Task.detached(priority: .utility) {
         let renderer = EditedThumbnailRenderer.shared
         let gridThumbnail = renderer.downscale(renderedImage, maxPixelSize: 640)
@@ -24,11 +24,11 @@ func updateSessionThumbnail(for filePath: String, from renderedImage: CGImage) {
         // `ThumbnailInvalidationBus`'s dictionary isn't — it's only ever touched from the main
         // thread otherwise (SwiftUI view bodies), so the bump itself hops back rather than racing
         // those reads.
-        if let gridThumbnail { ThumbnailCache.shared.setImage(gridThumbnail, for: filePath) }
-        if let cullingPreview { ThumbnailCache.shared.setImage(cullingPreview, for: filePath + "#culling-preview") }
+        if let gridThumbnail { ThumbnailCache.shared.setImage(gridThumbnail, for: key) }
+        if let cullingPreview { ThumbnailCache.shared.setImage(cullingPreview, for: key + "#culling-preview") }
         await MainActor.run {
-            if gridThumbnail != nil { ThumbnailInvalidationBus.shared.bump(filePath) }
-            if cullingPreview != nil { ThumbnailInvalidationBus.shared.bump(filePath + "#culling-preview") }
+            if gridThumbnail != nil { ThumbnailInvalidationBus.shared.bump(key) }
+            if cullingPreview != nil { ThumbnailInvalidationBus.shared.bump(key + "#culling-preview") }
         }
     }
 }

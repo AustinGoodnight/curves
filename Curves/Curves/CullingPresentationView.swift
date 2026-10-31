@@ -166,7 +166,8 @@ struct CullingPresentationView: View {
             .map { index + $0 }
             .filter { assets.indices.contains($0) }
             .map { assets[$0] }
-            .map { (key: $0.filePath + CullingMainImage.cacheSuffix, path: $0.filePath, bookmark: $0.bookmarkData) }
+            .map { (key: $0.cacheKey + CullingMainImage.cacheSuffix, path: $0.filePath, bookmark: $0.bookmarkData,
+                    turns: $0.editOrientationQuarterTurns ?? 0) }
             .filter { ThumbnailCache.shared.image(for: $0.key) == nil }
         guard !targets.isEmpty else { return }
         let maxPixelSize = CullingMainImage.maxPixelSize
@@ -182,7 +183,7 @@ struct CullingPresentationView: View {
                         url = resolved
                     }
                 }
-                if let image = ThumbnailProvider.thumbnail(for: url, maxPixelSize: maxPixelSize) {
+                if let image = ThumbnailProvider.thumbnail(for: url, maxPixelSize: maxPixelSize, quarterTurns: target.turns) {
                     ThumbnailCache.shared.setImage(image, for: target.key)
                 }
             }
@@ -254,7 +255,7 @@ struct CullingPresentationView: View {
 
 /// The large, centered current photo. Loaded at a much bigger `maxPixelSize` than
 /// `PhotoThumbnailCell`'s grid thumbnails, so it gets its own cache key (`#culling-preview`
-/// suffix) rather than sharing `ThumbnailCache`'s plain-`filePath` key — using the same key would
+/// suffix) rather than sharing `ThumbnailCache`'s plain-`cacheKey` key — using the same key would
 /// mean whichever of the grid or this view loaded a given photo last overwrites the other's cached
 /// size for it.
 private struct CullingMainImage: View {
@@ -265,7 +266,7 @@ private struct CullingMainImage: View {
 
     @State private var image: CGImage?
 
-    private var cacheKey: String { asset.filePath + Self.cacheSuffix }
+    private var cacheKey: String { asset.cacheKey + Self.cacheSuffix }
 
     var body: some View {
         ZStack {
@@ -314,10 +315,11 @@ private struct CullingMainImage: View {
             image = cached
             return
         }
-        image = ThumbnailCache.shared.image(for: asset.filePath)
+        image = ThumbnailCache.shared.image(for: asset.cacheKey)
         let url = asset.resolvedURL()
+        let quarterTurns = asset.editOrientationQuarterTurns ?? 0
         let loaded = await Task.detached(priority: .userInitiated) {
-            ThumbnailProvider.thumbnail(for: url, maxPixelSize: CullingMainImage.maxPixelSize)
+            ThumbnailProvider.thumbnail(for: url, maxPixelSize: CullingMainImage.maxPixelSize, quarterTurns: quarterTurns)
         }.value
         guard !Task.isCancelled else { return }
         if let loaded {
@@ -330,7 +332,7 @@ private struct CullingMainImage: View {
 /// A small neighbor thumbnail in the previous/next-3 side columns. Deliberately not
 /// `PhotoThumbnailCell` — that view carries grid-only chrome (stack badges, scene borders, a
 /// hover-revealed edit button) that doesn't apply to a fixed-size side column here. Shares
-/// `ThumbnailCache`'s plain-`filePath` key with `PhotoThumbnailCell`, so a photo already thumbed
+/// `ThumbnailCache`'s plain-`cacheKey` key with `PhotoThumbnailCell`, so a photo already thumbed
 /// in the grid doesn't get re-decoded just for appearing in this column.
 private struct CullingSideThumbnail: View {
     @Bindable var asset: PhotoAsset
@@ -366,7 +368,7 @@ private struct CullingSideThumbnail: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
-        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)") {
+        .task(id: "\(asset.cacheKey)#\(ThumbnailInvalidationBus.shared.box(for: asset.cacheKey).value)") {
             await loadThumbnail()
         }
     }
@@ -383,14 +385,15 @@ private struct CullingSideThumbnail: View {
     }
 
     private func loadThumbnail() async {
-        let key = asset.filePath
+        let key = asset.cacheKey
         if let cached = ThumbnailCache.shared.image(for: key) {
             thumbnail = cached
             return
         }
         let url = asset.resolvedURL()
+        let quarterTurns = asset.editOrientationQuarterTurns ?? 0
         let loaded = await Task.detached(priority: .userInitiated) {
-            ThumbnailProvider.thumbnail(for: url)
+            ThumbnailProvider.thumbnail(for: url, quarterTurns: quarterTurns)
         }.value
         if let loaded {
             ThumbnailCache.shared.setImage(loaded, for: key)

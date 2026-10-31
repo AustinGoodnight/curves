@@ -32,6 +32,10 @@ public struct RawBaseParameters: Equatable, Sendable {
     /// struct, `RawImageRenderer` applies this dead last, after the stage stack — see
     /// `CropParameters`'s doc comment for why.
     public var crop: CropParameters?
+    /// Clockwise quarter turns (0...3) fixing a photo that came out of the camera sideways. Applied
+    /// right after decode/lens correction — before stages, masks, spot/object removal and crop — so
+    /// every later step, and every editor overlay, works in the upright frame.
+    public var quarterTurns: Int
 
     public init(
         exposure: Double? = nil,
@@ -43,7 +47,8 @@ public struct RawBaseParameters: Equatable, Sendable {
         lensCorrection: LensCorrectionParameters? = nil,
         spotRemoval: SpotRemovalParameters? = nil,
         objectRemovals: ObjectRemovalParameters? = nil,
-        crop: CropParameters? = nil
+        crop: CropParameters? = nil,
+        quarterTurns: Int = 0
     ) {
         self.exposure = exposure
         self.boostAmount = boostAmount
@@ -55,6 +60,7 @@ public struct RawBaseParameters: Equatable, Sendable {
         self.spotRemoval = spotRemoval
         self.objectRemovals = objectRemovals
         self.crop = crop
+        self.quarterTurns = quarterTurns
     }
 
     public static let none = RawBaseParameters()

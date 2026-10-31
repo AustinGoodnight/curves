@@ -86,7 +86,7 @@ struct RemoveObjectEditorOverlay: View {
             }
             .padding()
         .overlay(alignment: .bottom) { toolbar }
-        .task(id: asset.filePath) {
+        .task(id: asset.cacheKey) {
             loadGeometry()
             await loadBasePreview()
         }

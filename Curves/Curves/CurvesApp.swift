@@ -45,6 +45,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Where the SwiftData store lives, and the daily snapshots that keep it recoverable.
+///
+/// The store used to sit at SwiftData's default location, `~/Library/Application Support/
+/// default.store` — a path shared by *every* unsandboxed app that uses a default
+/// `ModelConfiguration`, and the one this app's library was found silently replaced at, with no
+/// `.incompatible-*` backup (so `backUpIncompatibleStore` never ran). It now lives in the app's own
+/// folder, `~/Library/Application Support/Curves/Library.store`, next to the other JSON backups.
+enum LibraryStore {
+    private static let fileSuffixes = ["", "-shm", "-wal"]
+    /// Two weeks of daily snapshots (~15MB each on a 1,500-photo library).
+    private static let snapshotsToKeep = 14
+
+    private static var appSupport: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+    private static var directory: URL { appSupport.appendingPathComponent("Curves", isDirectory: true) }
+    private static var snapshotsDirectory: URL { directory.appendingPathComponent("Backups", isDirectory: true) }
+    private static var legacyURL: URL { appSupport.appendingPathComponent("default.store") }
+
+    static var url: URL { directory.appendingPathComponent("Library.store") }
+
+    /// First launch after the move: *copy* (never move) the old store and its `-shm`/`-wal`
+    /// siblings to the new path, so the existing library carries over and the original stays put
+    /// as one more fallback.
+    static func adoptLegacyStoreIfNeeded() {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: url.path), fm.fileExists(atPath: legacyURL.path) else { return }
+        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        copyStoreFiles(from: legacyURL, to: url)
+    }
+
+    /// At most one snapshot per day, taken before the container opens (so the files are a
+    /// consistent, closed set) into `Backups/<yyyy-MM-dd>/`. Once-a-day rather than every launch
+    /// so repeatedly relaunching a broken or emptied library can't rotate every good snapshot
+    /// out within a single afternoon — today's snapshot is never overwritten.
+    static func snapshotIfNeeded() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let today = snapshotsDirectory.appendingPathComponent(formatter.string(from: .now), isDirectory: true)
+        guard !fm.fileExists(atPath: today.path) else { return }
+        try? fm.createDirectory(at: today, withIntermediateDirectories: true)
+        copyStoreFiles(from: url, to: today.appendingPathComponent(url.lastPathComponent))
+
+        // Folder names are ISO dates, so lexicographic order is chronological.
+        let snapshots = ((try? fm.contentsOfDirectory(atPath: snapshotsDirectory.path)) ?? []).sorted()
+        for name in snapshots.dropLast(snapshotsToKeep) {
+            try? fm.removeItem(at: snapshotsDirectory.appendingPathComponent(name, isDirectory: true))
+        }
+    }
+
+    private static func copyStoreFiles(from source: URL, to destination: URL) {
+        for suffix in fileSuffixes {
+            let from = URL(fileURLWithPath: source.path + suffix)
+            guard FileManager.default.fileExists(atPath: from.path) else { continue }
+            try? FileManager.default.copyItem(at: from, to: URL(fileURLWithPath: destination.path + suffix))
+        }
+    }
+}
+
 @main
 struct CurvesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -60,7 +122,9 @@ struct CurvesApp: App {
             PhotoAsset.self, PhotoStack.self, PhotoScene.self, Session.self, Stage.self, LUT3DPreset.self, AssetVersion.self,
             Preset.self, PresetFolder.self, ExportPreset.self
         ])
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+        LibraryStore.adoptLegacyStoreIfNeeded()
+        LibraryStore.snapshotIfNeeded()
+        let config = ModelConfiguration(schema: schema, url: LibraryStore.url)
         let container: ModelContainer
         do {
             container = try ModelContainer(for: schema, configurations: [config])
@@ -73,23 +137,28 @@ struct CurvesApp: App {
             // rescan rather than a stuck app plus a forced wipe.
             Self.backUpIncompatibleStore(at: config.url)
             do {
-                let freshContainer = try ModelContainer(for: schema, configurations: [config])
-                // The fresh container has zero rows — SwiftData was never the source of truth,
-                // sidecar files on disk are (see `CacheRebuilder`'s doc comment). Rebuild
-                // synchronously, before this container is ever handed to a live view, so the first
-                // frame the user sees already has their library back rather than a briefly-empty
-                // one that repopulates out from under them.
-                MainActor.assumeIsolated {
-                    CacheRebuilder.rebuild(context: ModelContext(freshContainer))
-                }
-                container = freshContainer
+                container = try ModelContainer(for: schema, configurations: [config])
             } catch {
                 fatalError("Could not create ModelContainer even after backing up the incompatible store: \(error)")
             }
         }
-        // Presets have no sidecar files to rebuild from, so a reset store gets them back from
-        // their own JSON backup instead — see `PresetBackup`.
         MainActor.assumeIsolated {
+            // A store with zero sessions while `KnownSessionFolders` lists some means the library
+            // was lost — a failed migration above, or the store file simply vanishing, which the
+            // migration path alone never noticed (that's how a whole library was lost once
+            // already). The app has no way to delete a session, so this can't misfire on a library
+            // the user emptied on purpose. SwiftData was never the source of truth, sidecar files
+            // on disk are (see `CacheRebuilder`'s doc comment), so rebuild from them —
+            // synchronously, before this container is ever handed to a live view, so the first
+            // frame already has the library back rather than a briefly-empty one that repopulates
+            // out from under the user. A folder on an unmounted drive is skipped and simply
+            // retried next launch, since the store stays empty until something rebuilds.
+            let sessionCount = (try? container.mainContext.fetchCount(FetchDescriptor<Session>())) ?? 0
+            if sessionCount == 0 && !KnownSessionFolders.load().isEmpty {
+                CacheRebuilder.rebuild(context: ModelContext(container))
+            }
+            // Presets have no sidecar files to rebuild from, so a reset store gets them back from
+            // their own JSON backup instead — see `PresetBackup`.
             PresetBackup.syncAtLaunch(context: container.mainContext)
         }
         return container

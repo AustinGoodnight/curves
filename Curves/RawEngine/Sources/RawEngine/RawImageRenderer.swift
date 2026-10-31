@@ -187,6 +187,7 @@ public final class RawImageRenderer {
         if let lensCorrection = baseParams.lensCorrection {
             output = LensCorrectionKernel.apply(to: output, params: lensCorrection)
         }
+        output = Self.rotated(output, quarterTurns: baseParams.quarterTurns)
         for stage in stageStack where !stage.isEmpty {
             output = applyStage(stage, to: output)
         }
@@ -206,6 +207,16 @@ public final class RawImageRenderer {
         return context.createCGImage(scaled, from: scaled.extent)
     }
 
+    /// `image` turned clockwise (as seen on screen) by `quarterTurns` × 90°, moved back to a
+    /// zero origin — downstream kernels and masks assume the extent starts at (0, 0).
+    public static func rotated(_ image: CIImage, quarterTurns: Int) -> CIImage {
+        let turns = ((quarterTurns % 4) + 4) % 4
+        guard turns != 0 else { return image }
+        // Core Image is y-up, so a clockwise turn on screen is a negative angle here.
+        let turned = image.transformed(by: CGAffineTransform(rotationAngle: -CGFloat(turns) * .pi / 2))
+        return turned.transformed(by: CGAffineTransform(translationX: -turned.extent.minX, y: -turned.extent.minY))
+    }
+
     /// Renders at full native resolution, for export. `maxLongEdge`, when given, downscales the
     /// final composited image to fit that many pixels on its longer side — same tail-end scaling
     /// `renderPreview` does, just applied after the full-resolution demosaic/stage stack rather
@@ -219,6 +230,7 @@ public final class RawImageRenderer {
         if let lensCorrection = baseParams.lensCorrection {
             output = LensCorrectionKernel.apply(to: output, params: lensCorrection)
         }
+        output = Self.rotated(output, quarterTurns: baseParams.quarterTurns)
         for stage in stageStack where !stage.isEmpty {
             output = applyStage(stage, to: output)
         }

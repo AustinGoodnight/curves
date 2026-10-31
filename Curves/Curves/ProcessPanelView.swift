@@ -237,14 +237,15 @@ private struct ProcessPreview: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .task(id: Key(path: asset?.filePath, finishing: finishing)) {
+        .task(id: Key(path: asset?.cacheKey, finishing: finishing)) {
             guard let asset else { image = nil; return }
-            let path = asset.filePath
+            let path = asset.cacheKey
             let url = asset.resolvedURL()
             let cached = ThumbnailCache.shared.image(for: path)
+            let quarterTurns = asset.editOrientationQuarterTurns ?? 0
             let engine = finishing.engineValue
             let finished = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                guard let source = cached ?? ThumbnailProvider.thumbnail(for: url, maxPixelSize: 1024) else { return nil }
+                guard let source = cached ?? ThumbnailProvider.thumbnail(for: url, maxPixelSize: 1024, quarterTurns: quarterTurns) else { return nil }
                 return engine.apply(to: source)
             }.value
             guard !Task.isCancelled else { return }

@@ -1,6 +1,6 @@
 import AppKit
 
-/// One per asset (keyed by `PhotoAsset.filePath`), bumped whenever that asset's entry in
+/// One per asset (keyed by `PhotoAsset.cacheKey`), bumped whenever that asset's entry in
 /// `ThumbnailCache` changes so a thumbnail view can notice without polling. A dedicated
 /// `@Observable` box per key, rather than a single shared counter or dictionary read directly in
 /// `body`, so that bumping one asset's thumbnail only invalidates whichever thumbnail views are

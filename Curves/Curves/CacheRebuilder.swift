@@ -5,10 +5,10 @@ import SwiftData
 /// Repopulates an empty `ModelContainer` from sidecar files on disk — the actual point of the whole
 /// sidecar-persistence design (see `SidecarModels.swift`'s doc
 /// comment): a schema break used to mean "start over empty"; this makes it mean "rescan and
-/// restore." Run only in two places, deliberately never on a normal successful launch — see
-/// `CurvesApp.swift`'s `ModelContainer` failure path and `ContentView`'s manual "Rescan" action —
-/// since this reads every sidecar in every known folder, which is exactly the kind of cost
-/// `docs/PERFORMANCE.md` warns against paying inside a live, `@Query`-driven view.
+/// restore." Run only at launch, and only when the store comes up with zero sessions (a failed
+/// migration or a vanished store file — see `CurvesApp.swift`'s `sharedModelContainer`), never on
+/// a normal launch, since this reads every sidecar in every known folder, which is exactly the kind
+/// of cost `docs/PERFORMANCE.md` warns against paying inside a live, `@Query`-driven view.
 @MainActor
 enum CacheRebuilder {
     /// One pass per known session folder (see `KnownSessionFolders`): re-imports every image file
@@ -33,7 +33,8 @@ enum CacheRebuilder {
 
         let importer = LibraryImporter()
         let files = importer.scanFolder(at: folderURL, recursive: true)
-        guard let assets = try? importer.importFiles(files, into: context, session: session) else { return }
+        guard var assets = try? importer.importFiles(files, into: context, session: session) else { return }
+        assets += recreateDuplicates(of: assets, session: session, context: context)
 
         // Adopt each asset's own `.curve` — base fields, rating/flag/color label, single stage,
         // version history. Custom stages are handled after scene/stack reconstruction below: a
@@ -87,7 +88,8 @@ enum CacheRebuilder {
                 context.insert(stage)
                 entry.apply(to: stage)
             }
-            for asset in assets where sidecar.memberFileNames.contains(asset.fileName) {
+            // Duplicates are never stacked — see `duplicatePhoto(_:context:)`.
+            for asset in assets where asset.copyIndex == 0 && sidecar.memberFileNames.contains(asset.fileName) {
                 asset.stack = stack
             }
         }
@@ -105,6 +107,27 @@ enum CacheRebuilder {
         }
 
         try? context.save()
+    }
+
+    /// One bare `PhotoAsset` per `IMG_1234.ARW.copyN.curve` sidecar beside an imported photo (see
+    /// `PhotoAsset.sidecarURL()`), so duplicates survive a rebuild. Their edits are adopted from
+    /// those sidecars by the same pass that adopts the originals'.
+    private static func recreateDuplicates(of assets: [PhotoAsset], session: Session, context: ModelContext) -> [PhotoAsset] {
+        let byPath = Dictionary(assets.map { ($0.resolvedURL().path, $0) }, uniquingKeysWith: { first, _ in first })
+        var copies: [PhotoAsset] = []
+        for directory in Set(byPath.keys.map { ($0 as NSString).deletingLastPathComponent }) {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+            for name in names where name.hasSuffix(".curve") {
+                // "IMG_1234.ARW.copy2.curve" → original "IMG_1234.ARW", index 2.
+                let stem = (name as NSString).deletingPathExtension
+                let marker = (stem as NSString).pathExtension
+                guard marker.hasPrefix("copy"), let index = Int(marker.dropFirst(4)), index > 0,
+                      let source = byPath[(directory as NSString).appendingPathComponent((stem as NSString).deletingPathExtension)]
+                else { continue }
+                copies.append(makeCopyAsset(of: source, copyIndex: index, session: session, context: context))
+            }
+        }
+        return copies
     }
 
     /// Two passes: create every `AssetVersion` row first (unparented), then wire up `parent`

@@ -460,7 +460,21 @@ struct ContentView: View {
                 // changed, so the *entire* editor and filmstrip re-ran their bodies twice per tick.
                 SessionFilmstripView(asset: editingAsset, store: detailStore, onSelectAsset: openEditor)
                     .equatable()
-                EditorView(asset: editingAsset, onSelectAsset: openEditor)
+                EditorView(asset: editingAsset, onSelectAsset: openEditor, onDuplicated: { copy in
+                    refreshFilteredAssets()
+                    openEditor(for: copy)
+                }, onDeleteDuplicate: { copy in
+                    // Leave the copy before deleting it, so the editor never renders a deleted model.
+                    let original = (copy.session?.photos ?? []).first { $0.filePath == copy.filePath && $0.copyIndex == 0 }
+                    if let original { openEditor(for: original) } else { closeEditor() }
+                    Task { @MainActor in
+                        // Let the editor finish swapping to the original (and any queued sidecar
+                        // write for the copy land) before the model and its sidecar go away.
+                        try? await Task.sleep(for: .milliseconds(500))
+                        deleteDuplicate(copy, context: modelContext)
+                        refreshFilteredAssets()
+                    }
+                })
                     .equatable()
                     .id(editingAsset.id)
             }
@@ -707,8 +721,7 @@ struct ContentView: View {
     /// folder). Files and folders can both be picked, several at once; everything then goes
     /// through `importURLs(_:into:)`, the same path a drop on the sidebar takes.
     private func presentImportPanel(target: Session?) {
-        let accessory = NSHostingView(rootView: ImportPanelOptions().padding(10))
-        accessory.frame = NSRect(x: 0, y: 0, width: 360, height: 64)
+        let accessory = ImportPanelOptionsView()
 
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -932,7 +945,7 @@ struct ContentView: View {
     /// together, so re-running this after it's already synced everything is a no-op.
     private func syncRawJPGPairs() {
         var groups: [String: [PhotoAsset]] = [:]
-        for asset in allAssets {
+        for asset in allAssets where asset.copyIndex == 0 {
             guard let sessionID = asset.session?.id else { continue }
             groups["\(sessionID)|\(asset.baseFileName.lowercased())", default: []].append(asset)
         }
@@ -1110,15 +1123,46 @@ private struct SidebarScope: Equatable {
 
 /// The import panel's accessory: both options are remembered across imports, and drag-and-drop
 /// imports (no panel) use whatever was last set here or in the sidebar footer.
-private struct ImportPanelOptions: View {
-    @AppStorage(AppSettingsKey.importIncludeSubfolders) private var includeSubfolders = true
-    @AppStorage(AppSettingsKey.importRawOnly) private var rawOnly = false
+///
+/// Plain AppKit checkboxes, not a SwiftUI view in an `NSHostingView` — hosted SwiftUI toggles
+/// didn't respond to clicks while `NSOpenPanel.runModal()` was running. Each click writes straight
+/// to `UserDefaults`, which `importURLs(_:into:)` and every `@AppStorage` reader pick up.
+private final class ImportPanelOptionsView: NSView {
+    private let includeSubfolders = NSButton(checkboxWithTitle: "Include subfolders", target: nil, action: nil)
+    private let rawOnly = NSButton(
+        checkboxWithTitle: "RAW files only (skip JPEG, HEIC, TIFF, PNG)", target: nil, action: nil
+    )
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Include subfolders", isOn: $includeSubfolders)
-            Toggle("RAW files only (skip JPEG, HEIC, TIFF, PNG)", isOn: $rawOnly)
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 360, height: 64))
+        let defaults = UserDefaults.standard
+        let recursive = defaults.object(forKey: AppSettingsKey.importIncludeSubfolders) as? Bool ?? true
+        includeSubfolders.state = recursive ? .on : .off
+        rawOnly.state = defaults.bool(forKey: AppSettingsKey.importRawOnly) ? .on : .off
+        for button in [includeSubfolders, rawOnly] {
+            button.target = self
+            button.action = #selector(toggled(_:))
         }
+
+        let stack = NSStackView(views: [includeSubfolders, rawOnly])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func toggled(_ sender: NSButton) {
+        let key = sender === rawOnly ? AppSettingsKey.importRawOnly : AppSettingsKey.importIncludeSubfolders
+        UserDefaults.standard.set(sender.state == .on, forKey: key)
     }
 }
 

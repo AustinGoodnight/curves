@@ -27,6 +27,11 @@ struct StagesSidebarView: View {
     /// Lets a row in the "Stack" section below switch the editor to that photo — see
     /// `EditorView.onSelectAsset`'s doc comment.
     var onSelectAsset: (PhotoAsset) -> Void
+    /// See `EditorView.onDuplicated`.
+    var onDuplicated: (PhotoAsset) -> Void
+    /// See `EditorView.onDeleteDuplicate`.
+    var onDeleteDuplicate: (PhotoAsset) -> Void
+    @State private var isConfirmingDeleteDuplicate = false
     /// The "Stack" section's "eye" button, for a stacked JPG — swaps the main preview to a plain,
     /// unedited decode of that JPG file (no RAW-decode or `Stage` edits applied at all, since the
     /// JPG shares the open RAW's `singleStage`/`customStages` once stacked) without navigating away
@@ -175,8 +180,48 @@ struct StagesSidebarView: View {
                     if !exposureSummary.isEmpty {
                         infoRow("Exposure", exposureSummary)
                     }
+                    if let copyLabel = asset.copyLabel {
+                        infoRow("Duplicate", copyLabel)
+                    }
                 }
                 .listRowSeparator(.hidden)
+                HStack(spacing: 14) {
+                    Button { rotate(clockwise: false) } label: {
+                        Label("Rotate Left", systemImage: "rotate.left")
+                    }
+                    .help("Rotate 90° counterclockwise")
+                    Button { rotate(clockwise: true) } label: {
+                        Label("Rotate Right", systemImage: "rotate.right")
+                    }
+                    .help("Rotate 90° clockwise")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                Button {
+                    if let copy = duplicatePhoto(asset, context: modelContext) { onDuplicated(copy) }
+                } label: {
+                    Label("Duplicate Photo", systemImage: "plus.square.on.square")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Make a copy of this photo with all its stages and crop, to try a different edit")
+                if asset.copyIndex > 0 {
+                    Button {
+                        isConfirmingDeleteDuplicate = true
+                    } label: {
+                        Label("Delete Duplicate…", systemImage: "trash")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .confirmationDialog(
+                        "Delete \(asset.copyLabel ?? "this duplicate") of \(asset.fileName)?",
+                        isPresented: $isConfirmingDeleteDuplicate
+                    ) {
+                        Button("Delete Duplicate", role: .destructive) { onDeleteDuplicate(asset) }
+                    } message: {
+                        Text("Its edits are removed. The original photo and file aren’t affected.")
+                    }
+                }
             }
             Section("Versions") {
                 if !sortedVersions.isEmpty {
@@ -706,6 +751,14 @@ struct StagesSidebarView: View {
         }
         modelContext.delete(stage)
         refreshAndRender()
+    }
+
+    /// Rotation turns crop/spot/mask geometry along with the photo (see `rotatePhoto`), which undo
+    /// snapshots don't model as one step — so it starts a fresh history, like a structural change.
+    private func rotate(clockwise: Bool) {
+        rotatePhoto(asset, clockwise: clockwise)
+        refreshAndRender()
+        history.reset(asset: asset, activeStages: activeStages)
     }
 
     /// Structural changes (add/delete/enable-toggle) recompute `activeStages` from the

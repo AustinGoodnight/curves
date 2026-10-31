@@ -250,6 +250,33 @@ struct StageFieldSnapshot: Codable, Equatable, Sendable {
         // After every value above is written, so the inference for an older snapshot sees them.
         stage.editColorWheelsEnabled = editColorWheelsEnabled ?? colorWheelsHasAdjustments(stage)
         stage.editBalanceEnabled = editBalanceEnabled ?? balanceGroupHasAdjustments(stage)
+        if isLegacy { enableModulesWithAdjustments(on: stage) }
+    }
+
+    /// Encoded before the Color Wheels/Balance switches were captured — every snapshot taken since
+    /// sets both. The same build saved "Save All Stages as Preset" with module switches ANDed
+    /// across stages (see `init(mergingActiveStages:)`), so presets from it carry LUTs, curves, and
+    /// wheel values with their switches off. Loaded as-is, the stage showed its LUT by name but
+    /// rendered without it until a different LUT was picked.
+    private var isLegacy: Bool { editColorWheelsEnabled == nil && editBalanceEnabled == nil }
+
+    /// Turns on every module that holds values — a legacy snapshot's switches can't be trusted.
+    private func enableModulesWithAdjustments(on stage: Stage) {
+        // Filmic's Saturation belongs to the Balance group (see `Stage.editFilmicSaturation`), so it
+        // alone mustn't switch the whole tone mapper on.
+        let filmicToneValues = stage.editFilmicWhitePointSource != nil || stage.editFilmicBlackPointSource != nil
+            || stage.editFilmicContrast != nil || stage.editFilmicLatitude != nil || stage.editFilmicBalance != nil
+        if !stage.editFilmicEnabled && !stage.editAgXEnabled {
+            if filmicToneValues {
+                stage.editFilmicEnabled = true
+            } else if agxHasAdjustments(stage) {
+                stage.editAgXEnabled = true
+            }
+        }
+        if colorBalanceHasAdjustments(stage) { stage.editColorBalanceEnabled = true }
+        if rgbCurveHasAdjustments(stage) { stage.editRGBCurveEnabled = true }
+        if colorZonesHasAdjustments(stage) { stage.editColorZonesEnabled = true }
+        if lut3DHasAdjustments(stage) { stage.editLUT3DEnabled = true }
     }
 }
 

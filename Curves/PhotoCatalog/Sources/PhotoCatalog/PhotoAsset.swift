@@ -26,6 +26,10 @@ public final class PhotoAsset {
     /// An all-time favorite — separate from `flag` (a per-shoot culling decision) and `rating`.
     /// Shown in the sidebar's Favorites collection; toggled with F in the grid and culling view.
     public var isFavorite: Bool = false
+    /// `0` for the photo as imported; `1, 2, …` for a duplicate made from it ("Duplicate Photo" in
+    /// the editor's left sidebar) — another `PhotoAsset` on the *same file*, with its own stages,
+    /// crop and sidecar, so one shot can carry several independent edits.
+    public var copyIndex: Int = 0
 
     /// EXIF/TIFF readouts captured at import time (see `ThumbnailProvider.captureMetadata`) —
     /// empty string/zero when the file's tags didn't have that field, not `nil`, so older assets
@@ -94,6 +98,12 @@ public final class PhotoAsset {
     /// full-strength (1.0) correction, same "nil = untouched default" convention as every other
     /// optional edit field.
     public var editLensCorrectionIntensity: Double?
+
+    /// Clockwise quarter turns (1...3) fixing a photo that's oriented wrong; `nil` means upright as
+    /// decoded. Applied before every other geometric edit (see `RawBaseParameters.quarterTurns`), so
+    /// rotating also turns this photo's crop, spots, removals and masks to match —
+    /// `rotatePhoto(_:clockwise:)` in the app target.
+    public var editOrientationQuarterTurns: Int?
 
     /// Straighten angle in degrees; `nil` means untouched (0°). Asset-level, not per-`Stage` — see
     /// `CropParameters`'s doc comment for why crop/straighten is a base param like the lens
@@ -247,6 +257,17 @@ public final class PhotoAsset {
     /// .deletingPathExtension` matches the one other ad hoc place in the app that already needed
     /// this (`ExportSupport.swift`'s renamed-export path), rather than reimplementing it via
     /// `fileExtension`'s stored length.
+    /// Unique per asset, unlike `filePath`, which duplicates share — the key for anything cached or
+    /// identified per *edit* rather than per file (thumbnails, `.task(id:)`, view identity).
+    public var cacheKey: String {
+        copyIndex == 0 ? filePath : "\(filePath)#copy\(copyIndex)"
+    }
+
+    /// "Copy 2" for a duplicate, `nil` for the original.
+    public var copyLabel: String? {
+        copyIndex == 0 ? nil : "Copy \(copyIndex)"
+    }
+
     public var baseFileName: String {
         (fileName as NSString).deletingPathExtension
     }
@@ -268,7 +289,12 @@ public final class PhotoAsset {
     /// extension. RAW+JPG pairs of the same shot are separate `PhotoAsset`s (matched later by
     /// `baseFileName`, not paired at import) — stripping the extension before appending would give
     /// both the same sidecar filename and collide them.
+    ///
+    /// A duplicate (`copyIndex > 0`) gets its own `IMG_1234.ARW.copy2.curve` beside the original's,
+    /// so the two never overwrite each other — and so a library rebuild can find and recreate it.
     public func sidecarURL() -> URL {
-        resolvedURL().appendingPathExtension("curve")
+        let url = resolvedURL()
+        guard copyIndex > 0 else { return url.appendingPathExtension("curve") }
+        return url.appendingPathExtension("copy\(copyIndex)").appendingPathExtension("curve")
     }
 }

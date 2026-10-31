@@ -187,13 +187,14 @@ enum FileNamer {
     static func name(for asset: PhotoAsset, tokens: [NamingToken], sequence: Int, presetName: String) -> String {
         let parts = tokens.map { value(of: $0, asset: asset, sequence: sequence, presetName: presetName) }
         let joined = sanitize(parts.joined())
-        return joined.isEmpty ? asset.baseFileName : joined
+        return joined.isEmpty ? value(of: NamingToken(kind: .originalName), asset: asset, sequence: sequence, presetName: presetName) : joined
     }
 
     @MainActor
     private static func value(of token: NamingToken, asset: PhotoAsset, sequence: Int, presetName: String) -> String {
         switch token.kind {
-        case .originalName: return asset.baseFileName
+        // A duplicate gets its own suffix so exporting both doesn't overwrite one with the other.
+        case .originalName: return asset.copyIndex == 0 ? asset.baseFileName : "\(asset.baseFileName)-copy\(asset.copyIndex)"
         case .session: return asset.session?.name ?? ""
         case .scene: return asset.scene?.name ?? ""
         case .date: return asset.captureDate.map(dateFormatter.string(from:)) ?? ""

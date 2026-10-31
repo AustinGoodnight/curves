@@ -18,6 +18,11 @@ struct EditorView: View, Equatable {
     /// function the grid uses, so switching photos from either filmstrip behaves identically to
     /// opening one from the grid.
     var onSelectAsset: (PhotoAsset) -> Void
+    /// "Duplicate Photo" in `StagesSidebarView` made this new copy — `ContentView` refreshes its
+    /// grid and switches the editor to it.
+    var onDuplicated: (PhotoAsset) -> Void
+    /// "Delete Duplicate" on a copy — `ContentView` switches the editor away from it, then deletes it.
+    var onDeleteDuplicate: (PhotoAsset) -> Void
 
     @State private var coordinator = EditorRenderCoordinator()
     @Environment(ColorSchemeStore.self) private var uiColors
@@ -103,9 +108,10 @@ struct EditorView: View, Equatable {
         isPickingWhiteBalance = false
         let url = asset.resolvedURL()
         let crop = cropParameters(for: asset)
+        let quarterTurns = asset.editOrientationQuarterTurns ?? 0
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                WhiteBalancePicker.neutralWhiteBalance(url: url, displayPoint: point, crop: crop)
+                WhiteBalancePicker.neutralWhiteBalance(url: url, displayPoint: point, crop: crop, quarterTurns: quarterTurns)
             }.value
             guard let result else {
                 NSSound.beep()
@@ -126,9 +132,12 @@ struct EditorView: View, Equatable {
         lhs.asset.persistentModelID == rhs.asset.persistentModelID
     }
 
-    init(asset: PhotoAsset, onSelectAsset: @escaping (PhotoAsset) -> Void) {
+    init(asset: PhotoAsset, onSelectAsset: @escaping (PhotoAsset) -> Void, onDuplicated: @escaping (PhotoAsset) -> Void,
+         onDeleteDuplicate: @escaping (PhotoAsset) -> Void) {
         self.asset = asset
         self.onSelectAsset = onSelectAsset
+        self.onDuplicated = onDuplicated
+        self.onDeleteDuplicate = onDeleteDuplicate
         let single = asset.singleStage
         _selectedStage = State(initialValue: single)
         let stages = activeStageStack(for: asset)
@@ -145,6 +154,8 @@ struct EditorView: View, Equatable {
                     asset: asset, selectedStage: $selectedStage, activeStages: $activeStages, coordinator: coordinator,
                     history: history,
                     onSelectAsset: onSelectAsset,
+                    onDuplicated: onDuplicated,
+                    onDeleteDuplicate: onDeleteDuplicate,
                     onPreviewJPG: { jpgPreviewAsset = $0 },
                     onEditMask: { maskEditingStage = $0 },
                     onEditGradientMask: { gradientEditingStage = $0 },
@@ -242,7 +253,7 @@ struct EditorView: View, Equatable {
                             ZStack {
                                 if let jpgPreviewImage {
                                     ZoomableImagePane(previewImage: jpgPreviewImage)
-                                        .id(jpgPreviewAsset.filePath)
+                                        .id(jpgPreviewAsset.cacheKey)
                                 } else {
                                     ProgressView("Decoding JPG…")
                                         .tint(.white)
@@ -270,7 +281,7 @@ struct EditorView: View, Equatable {
                                 onZoomChange: { coordinator.updateZoomResolution(scale: $0) },
                                 onPickPoint: isPickingWhiteBalance ? { pickWhiteBalance(at: $0) } : nil
                             )
-                            .id(asset.filePath)
+                            .id(asset.cacheKey)
                             .overlay(alignment: .bottom) {
                                 if isPickingWhiteBalance {
                                     HStack(spacing: 10) {
@@ -322,10 +333,10 @@ struct EditorView: View, Equatable {
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: asset.filePath) {
-            let filePath = asset.filePath
+        .task(id: asset.cacheKey) {
+            let thumbnailKey = asset.cacheKey
             coordinator.onSettledRender = { image in
-                updateSessionThumbnail(for: filePath, from: image)
+                updateSessionThumbnail(for: thumbnailKey, from: image)
             }
             history.reset(asset: asset, activeStages: activeStages)
             history.onRestore = {
@@ -538,7 +549,7 @@ private struct ObservationScope<Key: Equatable, Content: View>: View {
 /// directly on `EditorView` would invalidate all of `EditorView.body` (filmstrip, both sidebars,
 /// color balance bar) on every drag tick. `previewImage` itself changes on every render tick
 /// (including mid-slider-drag draft renders) — zoom/pan state must *not* reset on that, only on
-/// switching to a different photo, which the call site handles via `.id(asset.filePath)`.
+/// switching to a different photo, which the call site handles via `.id(asset.cacheKey)`.
 private struct ZoomableImagePane: View {
     let previewImage: CGImage
     /// Reports the current zoom scale on every change (pinch or double-click), `nil` when this

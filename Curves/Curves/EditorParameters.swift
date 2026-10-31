@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import PhotoCatalog
 import RawEngine
 
@@ -21,7 +22,8 @@ func rawBaseParameters(for asset: PhotoAsset) -> RawBaseParameters {
         lensCorrection: lensCorrectionParameters(for: asset),
         spotRemoval: spotRemovalParameters(for: asset),
         objectRemovals: objectRemovalParameters(for: asset),
-        crop: cropParameters(for: asset)
+        crop: cropParameters(for: asset),
+        quarterTurns: asset.editOrientationQuarterTurns ?? 0
     )
 }
 
@@ -443,4 +445,103 @@ func resetCrop(_ asset: PhotoAsset) {
     asset.editCropRectY = nil
     asset.editCropRectWidth = nil
     asset.editCropRectHeight = nil
+}
+
+// MARK: - Rotate
+
+/// Turns `asset` a quarter turn and turns every geometric edit already on it to match — crop,
+/// spot removals, AI object removals, and the masks/gradients of stages this photo owns — since
+/// they're all defined in the upright frame `RawBaseParameters.quarterTurns` produces. Shared
+/// scene/stack stages are left alone: other photos use them too.
+@MainActor
+func rotatePhoto(_ asset: PhotoAsset, clockwise: Bool) {
+    let step = clockwise ? 1 : 3
+    let turns = ((asset.editOrientationQuarterTurns ?? 0) + step) % 4
+    // Radii are fractions of the frame's width, which becomes its height.
+    let widthRatio = frameAspect(of: asset) ?? 1
+
+    asset.editOrientationQuarterTurns = turns == 0 ? nil : turns
+
+    if let x = asset.editCropRectX, let y = asset.editCropRectY,
+       let w = asset.editCropRectWidth, let h = asset.editCropRectHeight {
+        let rect = turnedRect(CGRect(x: x, y: y, width: w, height: h), clockwise: clockwise)
+        asset.editCropRectX = rect.minX
+        asset.editCropRectY = rect.minY
+        asset.editCropRectWidth = rect.width
+        asset.editCropRectHeight = rect.height
+    }
+
+    if let data = asset.spotRemovalData, var spots = try? JSONDecoder().decode([SpotRemoval].self, from: data) {
+        for index in spots.indices {
+            let target = turnedPoint(CGPoint(x: spots[index].targetX, y: spots[index].targetY), clockwise: clockwise)
+            let source = turnedPoint(CGPoint(x: spots[index].sourceX, y: spots[index].sourceY), clockwise: clockwise)
+            spots[index].targetX = target.x
+            spots[index].targetY = target.y
+            spots[index].sourceX = source.x
+            spots[index].sourceY = source.y
+            spots[index].radius *= widthRatio
+        }
+        asset.spotRemovalData = try? JSONEncoder().encode(spots)
+    }
+
+    if let data = asset.objectRemovalData, var removals = try? JSONDecoder().decode([ObjectRemoval].self, from: data) {
+        for index in removals.indices {
+            let r = removals[index]
+            let rect = turnedRect(CGRect(x: r.cropX, y: r.cropY, width: r.cropWidth, height: r.cropHeight), clockwise: clockwise)
+            removals[index].cropX = rect.minX
+            removals[index].cropY = rect.minY
+            removals[index].cropWidth = rect.width
+            removals[index].cropHeight = rect.height
+            if let mask = turnedPNG(r.maskData, step: step) { removals[index].maskData = mask }
+            if let patch = turnedPNG(r.previewPatchData, step: step) { removals[index].previewPatchData = patch }
+        }
+        asset.objectRemovalData = try? JSONEncoder().encode(removals)
+    }
+
+    for stage in asset.stages ?? [] {
+        if let mask = stage.maskData { stage.maskData = turnedPNG(mask, step: step) ?? mask }
+        if let x = stage.gradientStartX, let y = stage.gradientStartY {
+            let p = turnedPoint(CGPoint(x: x, y: y), clockwise: clockwise)
+            stage.gradientStartX = p.x
+            stage.gradientStartY = p.y
+        }
+        if let x = stage.gradientEndX, let y = stage.gradientEndY {
+            let p = turnedPoint(CGPoint(x: x, y: y), clockwise: clockwise)
+            stage.gradientEndX = p.x
+            stage.gradientEndY = p.y
+        }
+        stage.gradientRadius = stage.gradientRadius.map { $0 * widthRatio }
+        stage.gradientFeather = stage.gradientFeather.map { $0 * widthRatio }
+    }
+}
+
+/// Normalized, top-left-origin point after a quarter turn of the frame.
+private func turnedPoint(_ p: CGPoint, clockwise: Bool) -> CGPoint {
+    clockwise ? CGPoint(x: 1 - p.y, y: p.x) : CGPoint(x: p.y, y: 1 - p.x)
+}
+
+private func turnedRect(_ r: CGRect, clockwise: Bool) -> CGRect {
+    clockwise
+        ? CGRect(x: 1 - r.maxY, y: r.minX, width: r.height, height: r.width)
+        : CGRect(x: r.minY, y: 1 - r.maxX, width: r.height, height: r.width)
+}
+
+private func turnedPNG(_ data: Data, step: Int) -> Data? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let turned = ThumbnailProvider.rotated(image, quarterTurns: step) else { return nil }
+    return ObjectRemovalBaking.pngData(from: turned)
+}
+
+/// Width ÷ height of `asset`'s current upright frame (before the turn being applied), read from the
+/// file's header — EXIF orientation applied the way the decoders apply it, then this photo's own
+/// turns. `nil` if the header can't be read.
+private func frameAspect(of asset: PhotoAsset) -> Double? {
+    guard let source = CGImageSourceCreateWithURL(asset.resolvedURL() as CFURL, nil),
+          let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = props[kCGImagePropertyPixelWidth] as? Double,
+          let height = props[kCGImagePropertyPixelHeight] as? Double, width > 0, height > 0 else { return nil }
+    let exifSwaps = ((props[kCGImagePropertyOrientation] as? Int) ?? 1) >= 5
+    let turnSwaps = (asset.editOrientationQuarterTurns ?? 0) % 2 == 1
+    return exifSwaps != turnSwaps ? height / width : width / height
 }

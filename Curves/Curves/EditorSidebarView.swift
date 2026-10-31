@@ -68,7 +68,7 @@ struct EditorSidebarView: View {
                     onClose: { isBrowsingLUTs = false }
                 )
                 .onAppear { prepareLUTPreviews() }
-                .onChange(of: asset.filePath) { _, _ in prepareLUTPreviews() }
+                .onChange(of: asset.cacheKey) { _, _ in prepareLUTPreviews() }
             } else {
                 sidebarContent(width: geo.size.width)
             }
@@ -250,7 +250,7 @@ struct EditorSidebarView: View {
                         }
                     }
                     .onAppear { prepareLUTPreviews() }
-                    .onChange(of: asset.filePath) { _, _ in prepareLUTPreviews() }
+                    .onChange(of: asset.cacheKey) { _, _ in prepareLUTPreviews() }
                     devComparisonPanel("White Balance Styles") {
                         styleOption("A · As-Shot Marker") {
                             WhiteBalanceAsShotSliders(

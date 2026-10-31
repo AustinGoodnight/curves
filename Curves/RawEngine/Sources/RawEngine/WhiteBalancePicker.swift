@@ -21,11 +21,22 @@ public enum WhiteBalancePicker {
     /// disturbed. `nil` for non-RAW files (no `CIRAWFilter`, so no camera white balance to solve).
     /// Does a RAW open, so call it off the main thread.
     public static func neutralWhiteBalance(
-        url: URL, displayPoint: CGPoint, crop: CropParameters?
+        url: URL, displayPoint: CGPoint, crop: CropParameters?, quarterTurns: Int = 0
     ) -> (temperature: Double, tint: Double)? {
         guard let filter = CIRAWFilter(imageURL: url), let extent = filter.outputImage?.extent,
               extent.width > 0, extent.height > 0 else { return nil }
-        let source = sourcePoint(forDisplayPoint: displayPoint, crop: crop, imageSize: extent.size)
+        let turns = ((quarterTurns % 4) + 4) % 4
+        // The crop is defined on the upright (turned) frame, so invert it there first, then undo
+        // the quarter turns one at a time — each is (x, y) → (y, w − x) going forward in Core
+        // Image's y-up space, for a frame w wide.
+        let upright = turns % 2 == 0 ? extent.size : CGSize(width: extent.height, height: extent.width)
+        var source = sourcePoint(forDisplayPoint: displayPoint, crop: crop, imageSize: upright)
+        var size = upright
+        for _ in 0..<turns {
+            let unturned = CGSize(width: size.height, height: size.width)
+            source = CGPoint(x: unturned.width - source.y, y: source.x)
+            size = unturned
+        }
         filter.neutralLocation = CGPoint(x: extent.minX + source.x, y: extent.minY + source.y)
         return (Double(filter.neutralTemperature), Double(filter.neutralTint))
     }

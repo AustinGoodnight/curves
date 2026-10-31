@@ -5,13 +5,14 @@ import PhotoCatalog
 /// `PhotoThumbnailCell.loadThumbnail` uses, factored out since both need it with different chrome
 /// wrapped around it.
 private func loadCachedThumbnail(for asset: PhotoAsset) async -> (CGImage?, FileAvailability?) {
-    let key = asset.filePath
+    let key = asset.cacheKey
     if let cached = ThumbnailCache.shared.image(for: key) {
         return (cached, nil)
     }
     let url = asset.resolvedURL()
+    let quarterTurns = asset.editOrientationQuarterTurns ?? 0
     let (image, failure) = await Task.detached(priority: .userInitiated) { () -> (CGImage?, FileAvailability?) in
-        if let image = ThumbnailProvider.thumbnail(for: url) { return (image, nil) }
+        if let image = ThumbnailProvider.thumbnail(for: url, quarterTurns: quarterTurns) { return (image, nil) }
         return (nil, FileAvailability.diagnose(url))
     }.value
     if let image {
@@ -53,7 +54,7 @@ struct CompactPhotoThumbnail: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(isCurrent ? uiColors.accentColor : .clear, lineWidth: 3)
         )
-        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
+        .task(id: "\(asset.cacheKey)#\(ThumbnailInvalidationBus.shared.box(for: asset.cacheKey).value)#\(VolumeMountMonitor.shared.generation)") {
             (thumbnail, unavailability) = await loadCachedThumbnail(for: asset)
         }
     }
@@ -132,7 +133,7 @@ private struct FilmstripThumbnail: View {
         }
         .onDisappear { FilmstripHover.shared.setHovering(asset, false) }
         .contextMenu { cullingMenu }
-        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
+        .task(id: "\(asset.cacheKey)#\(ThumbnailInvalidationBus.shared.box(for: asset.cacheKey).value)#\(VolumeMountMonitor.shared.generation)") {
             (thumbnail, unavailability) = await loadCachedThumbnail(for: asset)
         }
     }

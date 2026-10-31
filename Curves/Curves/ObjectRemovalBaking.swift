@@ -22,11 +22,16 @@ enum ObjectRemovalBaking {
     /// `InpaintingFilter.fill`, and resizes the result back to that crop's own size.
     static func makeObjectRemoval(previewImage: CGImage, maskImage: CGImage, imageSize: CGSize) throws -> ObjectRemoval {
         guard let bbox = normalizedBoundingBox(of: maskImage) else { throw BakingError.emptyMask }
-        let square = paddedSquareCrop(around: bbox, imageSize: imageSize)
+        let square = fillRegion(around: bbox, imageSize: imageSize)
         guard let croppedImage = previewImage.cropping(to: square), let croppedMask = maskImage.cropping(to: square) else {
             throw BakingError.cropFailed
         }
-        let filled = try InpaintingFilter.fill(image: croppedImage, mask: croppedMask)
+        // A region that couldn't be square (see `fillRegion`) is stretched to one for the model
+        // and back afterwards, rather than letterboxed by Core ML's own resize.
+        let side = CGSize(width: InpaintingFilter.modelInputSize, height: InpaintingFilter.modelInputSize)
+        let modelImage = square.width == square.height ? croppedImage : try resize(croppedImage, to: side)
+        let modelMask = square.width == square.height ? croppedMask : try resize(croppedMask, to: side)
+        let filled = try InpaintingFilter.fill(image: modelImage, mask: modelMask)
         let resized = try resize(filled, to: square.size)
         guard let maskData = pngData(from: maskImage), let patchData = pngData(from: resized) else {
             throw BakingError.encodingFailed
@@ -64,13 +69,15 @@ enum ObjectRemovalBaking {
             }
         }
         guard maxX >= minX, maxY >= minY else { return nil }
-        // `buffer` is in Core Image's bottom-left-origin space (row 0 of the render bounds is the
-        // image's bottom) — flip to this module's top-left-origin convention.
+        // `render(toBitmap:)` writes rows top-down (row 0 is the image's top, same memory layout as
+        // a `CGImage`), so `buffer` is already in this module's top-left-origin convention. Treating
+        // it as bottom-up once mirrored the box vertically: a stroke low in the frame got a fill
+        // square near the top, and only the part of the stroke inside that square was filled.
         let x0 = CGFloat(minX) / CGFloat(gridSize)
         let x1 = CGFloat(maxX + 1) / CGFloat(gridSize)
-        let bottomFrac = CGFloat(minY) / CGFloat(gridSize)
-        let topFrac = CGFloat(maxY + 1) / CGFloat(gridSize)
-        return CGRect(x: x0, y: 1 - topFrac, width: x1 - x0, height: topFrac - bottomFrac)
+        let y0 = CGFloat(minY) / CGFloat(gridSize)
+        let y1 = CGFloat(maxY + 1) / CGFloat(gridSize)
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 
     /// Pads `bbox` (fractionally, so a bigger object gets proportionally more surrounding context)
@@ -89,6 +96,22 @@ enum ObjectRemovalBaking {
         square.origin.x = min(max(square.origin.x, 0), imageSize.width - side)
         square.origin.y = min(max(square.origin.y, 0), imageSize.height - side)
         return square
+    }
+
+    /// `paddedSquareCrop`, unless the mask itself is longer than the image's short side (a tall
+    /// stroke on a portrait photo) — no square inside the image covers it then, and whatever falls
+    /// outside the crop is never filled. In that case: the padded box clamped to the image, not
+    /// square.
+    static func fillRegion(around bbox: CGRect, imageSize: CGSize) -> CGRect {
+        let square = paddedSquareCrop(around: bbox, imageSize: imageSize)
+        let pixelBBox = CGRect(
+            x: bbox.minX * imageSize.width, y: bbox.minY * imageSize.height,
+            width: bbox.width * imageSize.width, height: bbox.height * imageSize.height
+        )
+        if square.contains(pixelBBox) { return square }
+        let padding = 0.15 * min(imageSize.width, imageSize.height)
+        return pixelBBox.insetBy(dx: -padding, dy: -padding)
+            .intersection(CGRect(origin: .zero, size: imageSize)).integral
     }
 
     static func resize(_ image: CGImage, to size: CGSize) throws -> CGImage {

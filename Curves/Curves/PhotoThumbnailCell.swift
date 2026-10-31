@@ -242,13 +242,13 @@ struct PhotoThumbnailCell: View, Equatable {
                 + Text(String(repeating: "\u{2606}", count: 5 - asset.rating)).foregroundStyle(.secondary))
                 .font(.caption2)
 
-            Text(asset.fileName)
+            Text(asset.copyLabel.map { "\(asset.fileName) · \($0)" } ?? asset.fileName)
                 .font(.caption2)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .foregroundStyle(.secondary)
         }
-        .task(id: "\(asset.filePath)#\(ThumbnailInvalidationBus.shared.box(for: asset.filePath).value)#\(VolumeMountMonitor.shared.generation)") {
+        .task(id: "\(asset.cacheKey)#\(ThumbnailInvalidationBus.shared.box(for: asset.cacheKey).value)#\(VolumeMountMonitor.shared.generation)") {
             await loadThumbnail()
         }
     }
@@ -297,7 +297,7 @@ struct PhotoThumbnailCell: View, Equatable {
                         .aspectRatio(contentMode: style == .squareCrop ? .fill : .fit)
                 }
                 .clipped()
-            } else if let unavailability, loadedPath == asset.filePath {
+            } else if let unavailability, loadedPath == asset.cacheKey {
                 VStack(spacing: 4) {
                     Image(systemName: unavailability.symbolName)
                         .font(.title3)
@@ -329,7 +329,7 @@ struct PhotoThumbnailCell: View, Equatable {
                 .fill(Color.thumbnailMatBackground)
                 .opacity(showsHover || isSelected ? 1 : 0)
         case .ambient:
-            if let ambient = AmbientColorCache.image(for: asset.filePath, from: displayedThumbnail) {
+            if let ambient = AmbientColorCache.image(for: asset.cacheKey, from: displayedThumbnail) {
                 // A ~16px copy of the photo stretched over the box — upscaling smooths it into a
                 // soft wash of the photo's own colors, for the price of one tiny bitmap per photo
                 // (no per-cell blur pass).
@@ -491,12 +491,12 @@ struct PhotoThumbnailCell: View, Equatable {
     /// `ThumbnailCache` already holds, read synchronously, so a cached photo draws in the cell's
     /// first pass instead of a placeholder pass followed by a second one once the task lands.
     private var displayedThumbnail: CGImage? {
-        if let thumbnail, loadedPath == asset.filePath { return thumbnail }
-        return ThumbnailCache.shared.image(for: asset.filePath)
+        if let thumbnail, loadedPath == asset.cacheKey { return thumbnail }
+        return ThumbnailCache.shared.image(for: asset.cacheKey)
     }
 
     private func loadThumbnail() async {
-        let key = asset.filePath
+        let key = asset.cacheKey
         if let cached = ThumbnailCache.shared.image(for: key) {
             thumbnail = cached
             unavailability = nil
@@ -504,13 +504,13 @@ struct PhotoThumbnailCell: View, Equatable {
             return
         }
         let url = asset.resolvedURL()
-        let (image, failure) = await Self.decodeThumbnail(url)
+        let (image, failure) = await Self.decodeThumbnail(url, quarterTurns: asset.editOrientationQuarterTurns ?? 0)
         if let image {
             ThumbnailCache.shared.setImage(image, for: key)
         }
         // Cancelled = this cell already scrolled away or was reused for another photo; the image is
         // still cached for next time, but this view no longer wants it.
-        guard !Task.isCancelled, key == asset.filePath else { return }
+        guard !Task.isCancelled, key == asset.cacheKey else { return }
         thumbnail = image
         unavailability = failure
         loadedPath = key
@@ -519,9 +519,9 @@ struct PhotoThumbnailCell: View, Equatable {
     /// Runs off the main actor as part of the calling `.task` — not a detached task — so it inherits
     /// that task's cancellation: a fast scroll past hundreds of photos skips the decodes for every
     /// cell that's already gone by the time its turn comes, instead of decoding all of them anyway.
-    private nonisolated static func decodeThumbnail(_ url: URL) async -> (CGImage?, FileAvailability?) {
+    private nonisolated static func decodeThumbnail(_ url: URL, quarterTurns: Int) async -> (CGImage?, FileAvailability?) {
         guard !Task.isCancelled else { return (nil, nil) }
-        if let image = ThumbnailProvider.thumbnail(for: url) { return (image, nil) }
+        if let image = ThumbnailProvider.thumbnail(for: url, quarterTurns: quarterTurns) { return (image, nil) }
         return (nil, FileAvailability.diagnose(url))
     }
 

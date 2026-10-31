@@ -5,7 +5,8 @@ import CoreGraphics
 public enum ThumbnailProvider {
     /// Uses the embedded preview already stored in the RAW file by the camera when present,
     /// falling back to a full decode only if no embedded thumbnail exists.
-    public static func thumbnail(for url: URL, maxPixelSize: Int = 640) -> CGImage? {
+    /// `quarterTurns` is the photo's own clockwise rotation fix (`PhotoAsset.editOrientationQuarterTurns`).
+    public static func thumbnail(for url: URL, maxPixelSize: Int = 640, quarterTurns: Int = 0) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
@@ -15,7 +16,28 @@ public enum ThumbnailProvider {
             // lazily the first time the image is drawn — which would be on the main thread.
             kCGImageSourceShouldCacheImmediately: true
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return rotated(image, quarterTurns: quarterTurns) ?? image
+    }
+
+    /// `image` turned clockwise by `quarterTurns` × 90°, keeping its own pixel format where
+    /// CoreGraphics can draw into it.
+    public static func rotated(_ image: CGImage, quarterTurns: Int) -> CGImage? {
+        let turns = ((quarterTurns % 4) + 4) % 4
+        guard turns != 0 else { return image }
+        let w = image.width, h = image.height
+        let outW = turns % 2 == 0 ? w : h, outH = turns % 2 == 0 ? h : w
+        let isGray = image.colorSpace?.model == .monochrome
+        let space = isGray ? CGColorSpaceCreateDeviceGray() : (image.colorSpace ?? CGColorSpaceCreateDeviceRGB())
+        let info = isGray ? CGImageAlphaInfo.none.rawValue : CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let context = CGContext(
+            data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: info
+        ) else { return nil }
+        // CoreGraphics is y-up: a clockwise turn on screen is a negative angle.
+        context.translateBy(x: CGFloat(outW) / 2, y: CGFloat(outH) / 2)
+        context.rotate(by: -CGFloat(turns) * .pi / 2)
+        context.draw(image, in: CGRect(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2, width: CGFloat(w), height: CGFloat(h)))
+        return context.makeImage()
     }
 
     public static func captureDate(for url: URL) -> Date? {
