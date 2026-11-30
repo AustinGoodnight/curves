@@ -2,6 +2,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreGraphics
 import Foundation
+import UniformTypeIdentifiers
 
 /// Wraps a single `CIRAWFilter` instance for one image. Core Image caches the expensive
 /// decode/demosaic step in its compute graph and only recomputes what's downstream of a
@@ -25,6 +26,12 @@ public final class RawImageRenderer {
     public private(set) var defaultNeutralTint: Double = 0
     public private(set) var defaultSharpnessAmount: Double = 0
     public private(set) var isSharpnessSupported: Bool = false
+    /// As-shot `CIRAWFilter` noise reduction — Denoise ramps each from here (amount 0) to 1.
+    private var defaultLuminanceNoiseReductionAmount: Double = 0
+    private var defaultColorNoiseReductionAmount: Double = 0
+    /// The "Auto EXP" correction for the loaded image, measured lazily by `autoExposureEV()` and
+    /// cleared on every `load`.
+    private var cachedAutoExposureEV: Double?
 
     public init() {
         context = CIContext()
@@ -51,6 +58,8 @@ public final class RawImageRenderer {
     @discardableResult
     public func load(url: URL) -> Bool {
         if loadedURL == url, filter != nil || standardImage != nil { return true }
+        cachedAutoExposureEV = nil
+        isRAW = UTType(filenameExtension: url.pathExtension)?.conforms(to: .rawImage) ?? false
         if let newFilter = CIRAWFilter(imageURL: url) {
             filter = newFilter
             standardImage = nil
@@ -62,6 +71,8 @@ public final class RawImageRenderer {
             defaultNeutralTint = Double(newFilter.neutralTint)
             isSharpnessSupported = newFilter.isSharpnessSupported
             defaultSharpnessAmount = Double(newFilter.sharpnessAmount)
+            defaultLuminanceNoiseReductionAmount = Double(newFilter.luminanceNoiseReductionAmount)
+            defaultColorNoiseReductionAmount = Double(newFilter.colorNoiseReductionAmount)
             return true
         }
         guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else { return false }
@@ -75,6 +86,8 @@ public final class RawImageRenderer {
         defaultNeutralTint = 0
         isSharpnessSupported = false
         defaultSharpnessAmount = 0
+        defaultLuminanceNoiseReductionAmount = 0
+        defaultColorNoiseReductionAmount = 0
         return true
     }
 
@@ -87,6 +100,31 @@ public final class RawImageRenderer {
         if isSharpnessSupported {
             filter.sharpnessAmount = Float(params.sharpnessAmount ?? defaultSharpnessAmount)
         }
+        // Denoise drives the RAW decoder's own noise reduction rather than a post-decode pass —
+        // it sees the sensor noise before demosaicing smears it into texture-like grain, and
+        // changing it doesn't invalidate the cached demosaic (~13ms per change at preview size).
+        let denoiseAmount = min(max(params.denoise?.amount ?? 0, 0), 1)
+        if filter.isLuminanceNoiseReductionSupported {
+            let base = defaultLuminanceNoiseReductionAmount
+            filter.luminanceNoiseReductionAmount = Float(base + (1 - base) * denoiseAmount)
+        }
+        if filter.isColorNoiseReductionSupported {
+            let base = defaultColorNoiseReductionAmount
+            filter.colorNoiseReductionAmount = Float(base + (1 - base) * denoiseAmount)
+        }
+    }
+
+    /// Denoise for images `apply(_:)` couldn't handle during decode: non-RAW formats, and RAWs
+    /// whose `CIRAWFilter` doesn't support luminance noise reduction. `CINoiseReduction` is much
+    /// weaker than the RAW decoder's own NR, but it's a real effect rather than none.
+    private func postDecodeDenoised(_ image: CIImage, params: RawBaseParameters) -> CIImage {
+        guard let amount = params.denoise?.amount, amount > 0,
+              filter?.isLuminanceNoiseReductionSupported != true else { return image }
+        let noiseReduction = CIFilter.noiseReduction()
+        noiseReduction.inputImage = image
+        noiseReduction.noiseLevel = Float(0.06 * amount)
+        noiseReduction.sharpness = 0.4
+        return noiseReduction.outputImage?.cropped(to: image.extent) ?? image
     }
 
     /// Runs one stage's kernel passes (Exposure → Dehaze → Filmic-or-AgX → ColorBalance → ColorZones →
@@ -176,11 +214,45 @@ public final class RawImageRenderer {
             // mid-drag draft render and the settled one after it forced a full RAW re-decode —
             // measured at 3.6–4.6s for the first draft render of each drag, long enough that edits
             // only appeared after the mouse was released. At preview `scaleFactor` the non-draft
-            // render already runs in ~75ms, so draft demosaicing bought nothing. `draft` still
-            // lowers denoise quality (`DenoiseFilter`), which doesn't touch this cache.
+            // render already runs in ~75ms, so draft demosaicing bought nothing.
             return filter.outputImage
         }
         return standardImage
+    }
+
+    /// The preview size the "Auto EXP" measurement decodes at. Matches the editor's base preview
+    /// size so, on the RAW path, measuring leaves `CIRAWFilter`'s demosaic cached at the scale the
+    /// first preview render then asks for, instead of costing a second decode.
+    public static let autoExposureMeasureSize: CGFloat = 1600
+
+    /// Whether the loaded file is a camera RAW — the only kind "Auto EXP" ever applies to.
+    /// JPEG/PNG/HEIC/TIFF were already exposed and tone-mapped in camera. Decided by the file's
+    /// type, not by whether `CIRAWFilter` opened it: `CIRAWFilter` will happily open a JPEG too.
+    public private(set) var isRAW = false
+
+    /// How far the as-shot exposure is from a standard one, in EV (see `AutoExposure`) — measured
+    /// once per loaded image from a decode with no user edits applied, then cached. 0 when nothing
+    /// is loaded, and always 0 for a non-RAW image (see `isRAW`). Not thread-safe on its own; call
+    /// it from wherever this renderer's other renders already run, one at a time.
+    public func autoExposureEV() -> Double {
+        guard isRAW else { return 0 }
+        if let cachedAutoExposureEV { return cachedAutoExposureEV }
+        guard let image = decodedImage(baseParams: .none, maxPixelSize: Self.autoExposureMeasureSize) else { return 0 }
+        let ev = AutoExposure.estimate(from: image, context: context)
+        cachedAutoExposureEV = ev
+        return ev
+    }
+
+    /// The "Auto EXP" correction applied to a freshly decoded image, or `image` unchanged when
+    /// it's off or measured as zero.
+    private func autoExposed(_ image: CIImage, params: RawBaseParameters) -> CIImage {
+        guard params.autoExposureEnabled, isRAW else { return image }
+        let ev = autoExposureEV()
+        guard ev != 0 else { return image }
+        let adjust = CIFilter.exposureAdjust()
+        adjust.inputImage = image
+        adjust.ev = Float(ev)
+        return adjust.outputImage ?? image
     }
 
     /// Renders a preview downscaled to fit within `maxPixelSize` on its longest side.
@@ -188,14 +260,14 @@ public final class RawImageRenderer {
     /// Sets `CIRAWFilter.scaleFactor` so the demosaic itself runs at roughly preview resolution
     /// instead of the RAW's full native size — on a 40-60MP sensor that's the difference between
     /// decoding ~1600px and ~8000px on the long side, and every downstream kernel inherits the
-    /// same reduction since they all run after this. `draft` additionally trades a bit of denoise
-    /// quality for speed (it no longer touches demosaicing — see `decodedImage`) — pass `true` while the user is actively dragging a control, `false` once
-    /// input has settled for a crisper pass.
+    /// same reduction since they all run after this. `draft` is currently unused (it no longer
+    /// touches demosaicing — see `decodedImage`); callers still pass `true` while the user is
+    /// actively dragging a control, `false` once input has settled.
     public func renderPreview(baseParams: RawBaseParameters, stageStack: [StageParameters], maxPixelSize: CGFloat, draft: Bool = false) -> CGImage? {
+        if baseParams.autoExposureEnabled, isRAW { _ = autoExposureEV() }
         guard var output = decodedImage(baseParams: baseParams, maxPixelSize: maxPixelSize) else { return nil }
-        if let denoise = baseParams.denoise {
-            output = DenoiseFilter.apply(to: output, params: denoise, draft: draft)
-        }
+        output = autoExposed(output, params: baseParams)
+        output = postDecodeDenoised(output, params: baseParams)
         if let lensCorrection = baseParams.lensCorrection {
             output = LensCorrectionKernel.apply(to: output, params: lensCorrection)
         }
@@ -235,10 +307,10 @@ public final class RawImageRenderer {
     /// than before it, so a resized export still benefits from filtering/grading computed at full
     /// detail instead of at the smaller output size.
     public func renderFullResolution(baseParams: RawBaseParameters, stageStack: [StageParameters], maxLongEdge: CGFloat? = nil) -> CGImage? {
+        if baseParams.autoExposureEnabled, isRAW { _ = autoExposureEV() }
         guard var output = decodedImage(baseParams: baseParams, maxPixelSize: nil) else { return nil }
-        if let denoise = baseParams.denoise {
-            output = DenoiseFilter.apply(to: output, params: denoise, draft: false)
-        }
+        output = autoExposed(output, params: baseParams)
+        output = postDecodeDenoised(output, params: baseParams)
         if let lensCorrection = baseParams.lensCorrection {
             output = LensCorrectionKernel.apply(to: output, params: lensCorrection)
         }

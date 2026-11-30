@@ -3,21 +3,44 @@ import ImageIO
 import CoreGraphics
 
 public enum ThumbnailProvider {
-    /// Uses the embedded preview already stored in the RAW file by the camera when present,
-    /// falling back to a full decode only if no embedded thumbnail exists.
+    /// Uses the embedded preview already stored in the file by the camera when it's big enough,
+    /// falling back to a full decode when there is none — or when the embedded one is too small
+    /// for `maxPixelSize`. A RAW's embedded preview is usually a near-full-size JPEG, but a JPEG's
+    /// own embedded EXIF thumbnail is typically only ~160px, and ImageIO hands that back (capped,
+    /// never upscaled) when asked for a thumbnail "if absent".
     /// `quarterTurns` is the photo's own clockwise rotation fix (`PhotoAsset.editOrientationQuarterTurns`).
     public static func thumbnail(for url: URL, maxPixelSize: Int = 640, quarterTurns: Int = 0) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        var image = makeThumbnail(source, maxPixelSize: maxPixelSize, always: false)
+        if let embedded = image, max(embedded.width, embedded.height) < targetLongSide(source, maxPixelSize: maxPixelSize) {
+            image = makeThumbnail(source, maxPixelSize: maxPixelSize, always: true) ?? embedded
+        }
+        guard let image else { return nil }
+        return rotated(image, quarterTurns: quarterTurns) ?? image
+    }
+
+    private static func makeThumbnail(_ source: CGImageSource, maxPixelSize: Int, always: Bool) -> CGImage? {
         let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+            always ? kCGImageSourceCreateThumbnailFromImageAlways : kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             // Decode the pixels here, on whatever (background) thread called this, rather than
             // lazily the first time the image is drawn — which would be on the main thread.
             kCGImageSourceShouldCacheImmediately: true
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return rotated(image, quarterTurns: quarterTurns) ?? image
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    /// The smallest long side an embedded thumbnail may have and still be used: the requested size,
+    /// or the image's own long side if that's smaller — with a little slack, so an embedded preview
+    /// a few pixels short of the target doesn't trigger a full decode.
+    private static func targetLongSide(_ source: CGImageSource, maxPixelSize: Int) -> Int {
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let w = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        let native = max(w, h)
+        let wanted = native > 0 ? min(maxPixelSize, native) : maxPixelSize
+        return Int(Double(wanted) * 0.75)
     }
 
     /// `image` turned clockwise by `quarterTurns` × 90°, keeping its own pixel format where

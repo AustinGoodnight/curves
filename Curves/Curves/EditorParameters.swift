@@ -23,7 +23,8 @@ func rawBaseParameters(for asset: PhotoAsset) -> RawBaseParameters {
         spotRemoval: spotRemovalParameters(for: asset),
         objectRemovals: objectRemovalParameters(for: asset),
         crop: cropParameters(for: asset),
-        quarterTurns: asset.editOrientationQuarterTurns ?? 0
+        quarterTurns: asset.editOrientationQuarterTurns ?? 0,
+        autoExposureEnabled: asset.editAutoExposureEnabled
     )
 }
 

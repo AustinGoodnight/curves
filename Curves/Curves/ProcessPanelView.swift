@@ -283,9 +283,16 @@ private struct OutputRow: View {
                         .help("This preset no longer exists — pick another")
                 }
                 Spacer()
-                Toggle("Border & crop", isOn: $output.applyFinishing)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
+                if presets.first(where: { $0.name == output.presetName })?.copiesOriginal == true {
+                    Text("Unedited copy")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("Copies the camera's JPG as-is — no edits, border, crop, or re-encode. RAW photos use their matching JPG and are skipped if there isn't one.")
+                } else {
+                    Toggle("Border & crop", isOn: $output.applyFinishing)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                }
                 Button(action: onRemove) {
                     Image(systemName: "minus.circle")
                 }

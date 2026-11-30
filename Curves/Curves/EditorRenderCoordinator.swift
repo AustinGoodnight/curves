@@ -27,6 +27,15 @@ final class EditorRenderCoordinator {
     private(set) var waveformImage: CGImage?
     private(set) var vectorscopeImage: CGImage?
     private(set) var isReady = false
+    /// The loaded photo's "Auto EXP" correction in EV (see `RawImageRenderer.autoExposureEV()`),
+    /// shown read-only at the top of `StagesSidebarView`. Measured on every load whether or not
+    /// the stage is switched on, so the row can say what turning it on would do. `nil` while
+    /// loading, and also `nil` for a non-RAW photo once loaded (see `isRAW`). Set once per photo,
+    /// so reading it in a `body` costs nothing per render.
+    private(set) var autoExposureEV: Double?
+    /// Whether the loaded photo is a RAW — "Auto EXP" never applies to anything else, so its row is
+    /// hidden for JPEGs and other standard formats. `false` while loading.
+    private(set) var isRAW = false
     /// Why the last `loadAndRender` couldn't open its file — `nil` while loading or once loaded.
     /// Lets `EditorView` say "drive disconnected"/"file missing" instead of showing its decoding
     /// spinner forever for a file that's never going to load.
@@ -87,13 +96,22 @@ final class EditorRenderCoordinator {
         targetMaxPixelSize = Self.basePreviewPixelSize
         let request = RenderRequest(baseParams: baseParams, stageStack: stageStack, maxPixelSize: targetMaxPixelSize)
         loadFailure = nil
-        let (loaded, image, failure) = await Task.detached(priority: .userInitiated) { [renderer] () -> (Bool, CGImage?, FileAvailability?) in
+        autoExposureEV = nil
+        isRAW = false
+        let (loaded, image, failure, autoEV) = await Task.detached(priority: .userInitiated) { [renderer] () -> (Bool, CGImage?, FileAvailability?, Double?) in
             let loaded = renderer.load(url: url)
-            guard loaded else { return (false, nil, FileAvailability.diagnose(url)) }
-            return (true, renderer.renderPreview(baseParams: request.baseParams, stageStack: request.stageStack, maxPixelSize: request.maxPixelSize), nil)
+            guard loaded else { return (false, nil, FileAvailability.diagnose(url), nil) }
+            // Measured before the first render, at the same decode scale, so it reuses that
+            // render's demosaic rather than adding one (see `autoExposureMeasureSize`). Never for
+            // a non-RAW photo.
+            let autoEV = renderer.isRAW ? renderer.autoExposureEV() : nil
+            let image = renderer.renderPreview(baseParams: request.baseParams, stageStack: request.stageStack, maxPixelSize: request.maxPixelSize)
+            return (true, image, nil, autoEV)
         }.value
         isReady = loaded
         loadFailure = failure
+        autoExposureEV = autoEV
+        isRAW = autoEV != nil
         previewImage = image
         lastRenderedParams = request
         if let image {

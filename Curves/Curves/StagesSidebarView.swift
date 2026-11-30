@@ -114,6 +114,14 @@ struct StagesSidebarView: View {
     var body: some View {
         List {
             Section("Stages") {
+                // RAW only — Auto EXP never applies to a JPEG or other standard format. Changes once
+                // per photo load, so this read doesn't add per-render cost.
+                if coordinator.isRAW {
+                    AutoExposureStageRow(asset: asset, coordinator: coordinator) {
+                        scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator)
+                        persistSidecars(for: asset)
+                    }
+                }
                 if let sceneStage = asset.scene?.stage {
                     row(for: sceneStage, title: asset.scene.map { "Scene: \($0.name)" } ?? "Scene")
                 }
@@ -185,18 +193,6 @@ struct StagesSidebarView: View {
                     }
                 }
                 .listRowSeparator(.hidden)
-                HStack(spacing: 14) {
-                    Button { rotate(clockwise: false) } label: {
-                        Label("Rotate Left", systemImage: "rotate.left")
-                    }
-                    .help("Rotate 90° counterclockwise")
-                    Button { rotate(clockwise: true) } label: {
-                        Label("Rotate Right", systemImage: "rotate.right")
-                    }
-                    .help("Rotate 90° clockwise")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
                 Button {
                     if let copy = duplicatePhoto(asset, context: modelContext) { onDuplicated(copy) }
                 } label: {
@@ -370,8 +366,13 @@ struct StagesSidebarView: View {
                 }
             }
         }
-        Section("Presets") {
-            PresetBrowserView(sessionID: asset.session?.id, onApply: applyPreset)
+        if let sessionID = asset.session?.id {
+            Section("Session Presets") {
+                PresetBrowserView(scope: .session, sessionID: sessionID, onApply: applyPreset)
+            }
+        }
+        Section("All Presets") {
+            PresetBrowserView(scope: .global, sessionID: nil, onApply: applyPreset)
         }
         Section("Copy from Recent") {
             RecentEditsBrowserView(currentAssetID: asset.id, onApply: applyRecentEdits)
@@ -755,12 +756,6 @@ struct StagesSidebarView: View {
 
     /// Rotation turns crop/spot/mask geometry along with the photo (see `rotatePhoto`), which undo
     /// snapshots don't model as one step — so it starts a fresh history, like a structural change.
-    private func rotate(clockwise: Bool) {
-        rotatePhoto(asset, clockwise: clockwise)
-        refreshAndRender()
-        history.reset(asset: asset, activeStages: activeStages)
-    }
-
     /// Structural changes (add/delete/enable-toggle) recompute `activeStages` from the
     /// relationships once, here — everywhere else reuses the cached array rather than walking
     /// `asset.scene`/`asset.stages` again on every render (see `EditorView.activeStages`).
@@ -772,5 +767,51 @@ struct StagesSidebarView: View {
         // trigger a sidecar write at all. One shared chokepoint here covers all of them, same as
         // `EditHistory.commit()` does for value-level edits.
         persistSidecars(for: asset)
+    }
+}
+
+/// The read-only "Auto EXP" row at the top of the stage list — see
+/// `PhotoAsset.editAutoExposureEnabled`. Looks like a stage row (icon, name, on/off switch) but
+/// can't be selected for editing: it shows the exposure change it's making instead of offering
+/// controls. Its own `View` so reading `coordinator.autoExposureEV` invalidates only this row.
+/// Only shown for RAW photos.
+private struct AutoExposureStageRow: View {
+    let asset: PhotoAsset
+    let coordinator: EditorRenderCoordinator
+    /// Called after the switch flips — re-render and persist, same as a stage's own switch.
+    var onToggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "sun.max")
+                    .foregroundStyle(.secondary)
+                    .imageScale(.small)
+                Text("Auto EXP")
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(readout)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(asset.editAutoExposureEnabled ? .secondary : .tertiary)
+                    .strikethrough(!asset.editAutoExposureEnabled && (coordinator.autoExposureEV ?? 0) != 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Toggle("", isOn: Binding(
+                get: { asset.editAutoExposureEnabled },
+                set: { asset.editAutoExposureEnabled = $0; onToggle() }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+        }
+        .help("Automatic exposure correction toward a standard exposure for this photo, measured from the file. It can be turned on or off but not edited.")
+    }
+
+    /// `+0.85 EV`, `0.00 EV` when the photo is already well exposed, `—` while measuring.
+    private var readout: String {
+        guard let ev = coordinator.autoExposureEV else { return "—" }
+        if ev == 0 { return "0.00 EV" }
+        return String(format: "%+.2f EV", ev)
     }
 }

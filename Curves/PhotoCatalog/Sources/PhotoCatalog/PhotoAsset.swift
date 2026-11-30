@@ -57,7 +57,7 @@ public final class PhotoAsset {
     public var editNeutralTemperature: Double?
     public var editNeutralTint: Double?
     public var editSharpnessAmount: Double?
-    /// AI-based noise reduction (`RawEngine`'s OIDN-backed `DenoiseFilter`), 0...1. Asset-level
+    /// Noise reduction (`RawEngine`'s `DenoiseParameters`, driving the RAW decoder's own NR), 0...1. Asset-level
     /// like Sharpness above, not per-`Stage` like Dehaze — same "applied once during RAW decode"
     /// reasoning, and gated by the same `editDetailEnabled` switch below.
     public var editDenoiseAmount: Double?
@@ -73,9 +73,8 @@ public final class PhotoAsset {
     /// active `Stage` uniformly rather than per-stage, since there's no single "the stage this
     /// toggle belongs to" once more than one stage is active at once. Denoise joined this group
     /// alongside Sharpness rather than getting its own switch — same asset-level "detail
-    /// correction" category, and OIDN's inference cost only applies at all once `amount > 0`
-    /// (`DenoiseFilter.apply` short-circuits before touching the GPU otherwise), so there's no
-    /// separate performance reason to keep it out of the shared bypass.
+    /// correction" category, and it's a decode-time parameter with no separate render cost to
+    /// keep out of the shared bypass.
     ///
     /// `false` by default and whenever the group's own fields are all unset (Temp/Tint for WB;
     /// Sharpness/Denoise plus the *current* stage's Dehaze for Detail) — auto-managed by
@@ -98,6 +97,12 @@ public final class PhotoAsset {
     /// full-strength (1.0) correction, same "nil = untouched default" convention as every other
     /// optional edit field.
     public var editLensCorrectionIntensity: Double?
+    /// The read-only "Auto EXP" stage at the top of the editor's stage list: an automatic
+    /// correction toward a standard exposure, measured from the file itself (`RawEngine`'s
+    /// `AutoExposure`). Only this on/off switch is stored — the amount is re-measured from the
+    /// as-shot decode whenever the photo is rendered, so there's nothing to edit or go stale.
+    /// On by default, like a matched lens profile.
+    public var editAutoExposureEnabled: Bool = true
 
     /// Clockwise quarter turns (1...3) fixing a photo that's oriented wrong; `nil` means upright as
     /// decoded. Applied before every other geometric edit (see `RawBaseParameters.quarterTurns`), so

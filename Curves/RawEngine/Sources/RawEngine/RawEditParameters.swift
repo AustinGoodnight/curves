@@ -11,9 +11,8 @@ public struct RawBaseParameters: Equatable, Sendable {
     public var neutralTemperature: Double?
     public var neutralTint: Double?
     public var sharpnessAmount: Double?
-    /// `nil` means "no denoise". Applied immediately after RAW decode, ahead of lens correction —
-    /// denoising before the geometric warp keeps noise statistics spatially uniform going in,
-    /// rather than running OIDN on already-resampled pixels (see `DenoiseFilter`'s doc comment).
+    /// `nil` means "as-shot noise reduction". Applied during RAW decode (see
+    /// `DenoiseParameters`), ahead of lens correction.
     public var denoise: DenoiseParameters?
     /// `nil` means "no lens correction" — either no lens matched the shot's EXIF in
     /// `LensCorrectionDatabase`, or the user turned it off. Lives here, not on `StageParameters`,
@@ -36,6 +35,12 @@ public struct RawBaseParameters: Equatable, Sendable {
     /// right after decode/lens correction — before stages, masks, spot/object removal and crop — so
     /// every later step, and every editor overlay, works in the upright frame.
     public var quarterTurns: Int
+    /// Whether the read-only "Auto EXP" correction (see `AutoExposure`) is applied. The amount
+    /// isn't carried here — `RawImageRenderer` measures it once per loaded image from the as-shot
+    /// decode (`autoExposureEV()`), so every renderer of the same file arrives at the same value
+    /// without the app having to persist or pass it around. Applied right after decode, before
+    /// any stage.
+    public var autoExposureEnabled: Bool
 
     public init(
         exposure: Double? = nil,
@@ -48,7 +53,8 @@ public struct RawBaseParameters: Equatable, Sendable {
         spotRemoval: SpotRemovalParameters? = nil,
         objectRemovals: ObjectRemovalParameters? = nil,
         crop: CropParameters? = nil,
-        quarterTurns: Int = 0
+        quarterTurns: Int = 0,
+        autoExposureEnabled: Bool = false
     ) {
         self.exposure = exposure
         self.boostAmount = boostAmount
@@ -61,6 +67,7 @@ public struct RawBaseParameters: Equatable, Sendable {
         self.objectRemovals = objectRemovals
         self.crop = crop
         self.quarterTurns = quarterTurns
+        self.autoExposureEnabled = autoExposureEnabled
     }
 
     public static let none = RawBaseParameters()

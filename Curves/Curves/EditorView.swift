@@ -424,6 +424,16 @@ struct EditorView: View, Equatable {
         )
     }
 
+    /// A structural change like adding a stage: it bypasses `EditHistory` (so undo history is reset
+    /// to the rotated state) and writes the sidecar itself.
+    private func rotate(clockwise: Bool) {
+        rotatePhoto(asset, clockwise: clockwise)
+        activeStages = activeStageStack(for: asset)
+        scheduleRender(for: asset, activeStages: activeStages, coordinator: coordinator)
+        persistSidecars(for: asset)
+        history.reset(asset: asset, activeStages: activeStages)
+    }
+
     /// Micro toolbar floating on the preview pane's own background, centered above the image —
     /// groups the two "how am I viewing this" controls that aren't part of any `Stage`'s edit
     /// values: crop/straighten (asset-level, see `cropEditing`'s doc comment) and the preview
@@ -432,6 +442,20 @@ struct EditorView: View, Equatable {
     /// matches this file's other floating chrome (the zoom-percent pill in `ZoomableImagePane`).
     private var previewOverlayToolbar: some View {
         HStack(spacing: 10) {
+            Button { rotate(clockwise: false) } label: {
+                Image(systemName: "rotate.left")
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .help("Rotate Left (90° counterclockwise)")
+
+            Button { rotate(clockwise: true) } label: {
+                Image(systemName: "rotate.right")
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .help("Rotate Right (90° clockwise)")
+
             Button {
                 cropEditing = true
             } label: {

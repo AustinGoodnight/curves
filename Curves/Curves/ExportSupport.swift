@@ -15,6 +15,10 @@ struct ExportSettings: Identifiable, Hashable {
     var quality: Double
     /// `nil` = full native resolution — see `ExportPreset.maxLongEdge`'s doc comment.
     var maxLongEdge: Double?
+    /// Copies the camera's original JPG byte-for-byte instead of rendering — no edits, no
+    /// re-encode. A RAW photo uses its sibling JPG of the same shot (`A7C0001.ARW` →
+    /// `A7C0001.JPG`), and is skipped if it has none. `format`/`quality`/`maxLongEdge` are ignored.
+    var copiesOriginal = false
 
     var exportFormat: ExportFormat {
         switch format {
@@ -25,6 +29,7 @@ struct ExportSettings: Identifiable, Hashable {
     }
 
     var fileExtension: String {
+        if copiesOriginal { return "jpg" }
         switch format {
         case .jpeg: return "jpg"
         case .tiff: return "tiff"
@@ -45,6 +50,7 @@ enum BuiltInExportPresets {
         ExportSettings(name: "90% JPG", format: .jpeg, quality: 0.9, maxLongEdge: nil),
         ExportSettings(name: "80% JPG", format: .jpeg, quality: 0.8, maxLongEdge: nil),
         ExportSettings(name: "Instagram", format: .jpeg, quality: 0.9, maxLongEdge: 1080),
+        ExportSettings(name: "Original JPG (Copy)", format: .jpeg, quality: 1, maxLongEdge: nil, copiesOriginal: true),
     ]
 }
 

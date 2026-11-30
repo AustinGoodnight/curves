@@ -262,12 +262,16 @@ final class ProcessExportController {
         let fileExtension: String
         let maxLongEdge: CGFloat?
         let finishing: ExportFinishing
+        let copiesOriginal: Bool
     }
 
     private struct Job {
         let baseParams: RawBaseParameters
         let stageParams: [StageParameters]
         let sourceURL: URL
+        /// The camera JPG to copy for "copy original" outputs: the source itself when it's a JPG,
+        /// else a sibling JPG of the same shot, else `nil` (those outputs skip this photo).
+        let originalJPG: URL?
         /// One per enabled output, in order: (folder, file name with extension).
         let targets: [(folder: URL, fileName: String)]
     }
@@ -291,7 +295,8 @@ final class ProcessExportController {
                 format: preset.exportFormat,
                 fileExtension: preset.fileExtension,
                 maxLongEdge: preset.maxLongEdge.map { CGFloat($0) },
-                finishing: output.applyFinishing ? settings.finishing.engineValue : .none
+                finishing: output.applyFinishing && !preset.copiesOriginal ? settings.finishing.engineValue : .none,
+                copiesOriginal: preset.copiesOriginal
             )
         }
         // Two outputs landing in the same folder with the same extension would overwrite each
@@ -310,34 +315,59 @@ final class ProcessExportController {
                 }
                 return (output.destination.url(for: asset), "\(base).\(plan.fileExtension)")
             }
+            let sourceURL = asset.resolvedURL()
             return Job(
                 baseParams: rawBaseParameters(for: asset),
                 stageParams: activeStageStack(for: asset).map { stageParameters(for: $0, detailEnabled: asset.editDetailEnabled) },
-                sourceURL: asset.resolvedURL(),
+                sourceURL: sourceURL,
+                originalJPG: plans.contains(where: \.copiesOriginal) ? Self.originalJPG(for: sourceURL) : nil,
                 targets: targets
             )
         }
-        // Full resolution if any output wants it; otherwise the largest capped size.
-        let renderLongEdge: CGFloat? = plans.contains { $0.maxLongEdge == nil } ? nil : plans.compactMap(\.maxLongEdge).max()
+        // Full resolution if any rendered output wants it; otherwise the largest capped size.
+        let renderedPlans = plans.filter { !$0.copiesOriginal }
+        let needsRender = !renderedPlans.isEmpty
+        let renderLongEdge: CGFloat? = renderedPlans.contains { $0.maxLongEdge == nil } ? nil : renderedPlans.compactMap(\.maxLongEdge).max()
         let reveal = settings.revealWhenDone
         let total = jobs.count * plans.count
         progress = (0, total)
 
         Task {
-            let result = await Task.detached(priority: .userInitiated) { [plans] () -> (Int, Int, [URL]) in
+            let result = await Task.detached(priority: .userInitiated) { [plans] () -> (Int, Int, Int, [URL]) in
                 var succeeded = 0
                 var failed = 0
+                var skipped = 0
                 var folders: [URL] = []
                 var completed = 0
                 let context = RawImageRenderer.makeBatchContext()
                 for job in jobs {
                     let renderer = RawImageRenderer(context: context)
-                    let rendered = renderer.load(url: job.sourceURL)
+                    let rendered = needsRender && renderer.load(url: job.sourceURL)
                         ? renderer.renderFullResolution(baseParams: job.baseParams, stageStack: job.stageParams, maxLongEdge: renderLongEdge)
                         : nil
                     for (plan, target) in zip(plans, job.targets) {
                         var ok = false
-                        if let rendered, var image = plan.finishing.apply(to: rendered) {
+                        if plan.copiesOriginal {
+                            if let original = job.originalJPG {
+                                let destination = target.folder.appendingPathComponent(target.fileName)
+                                do {
+                                    try FileManager.default.createDirectory(at: target.folder, withIntermediateDirectories: true)
+                                    if destination.standardizedFileURL != original.standardizedFileURL {
+                                        if FileManager.default.fileExists(atPath: destination.path) {
+                                            try FileManager.default.removeItem(at: destination)
+                                        }
+                                        try FileManager.default.copyItem(at: original, to: destination)
+                                    }
+                                    ok = true
+                                    if !folders.contains(target.folder) { folders.append(target.folder) }
+                                } catch {
+                                    ok = false
+                                }
+                                if ok { succeeded += 1 } else { failed += 1 }
+                            } else {
+                                skipped += 1
+                            }
+                        } else if let rendered, var image = plan.finishing.apply(to: rendered) {
                             if let maxLongEdge = plan.maxLongEdge {
                                 image = ExportFinishing.downscale(image, maxLongEdge: maxLongEdge) ?? image
                             }
@@ -350,22 +380,41 @@ final class ProcessExportController {
                                 ok = false
                             }
                         }
-                        if ok { succeeded += 1 } else { failed += 1 }
+                        if !plan.copiesOriginal { if ok { succeeded += 1 } else { failed += 1 } }
                         completed += 1
                         let done = completed
                         await MainActor.run { self.progress = (done, total) }
                     }
                 }
-                return (succeeded, failed, folders)
+                return (succeeded, failed, skipped, folders)
             }.value
             progress = nil
-            let (succeeded, failed, folders) = result
-            resultMessage = failed == 0
+            let (succeeded, failed, skipped, folders) = result
+            var message = failed == 0
                 ? "Exported \(succeeded) file\(succeeded == 1 ? "" : "s")."
                 : "Exported \(succeeded), failed \(failed)."
+            if skipped > 0 {
+                message += " Skipped \(skipped) with no camera JPG."
+            }
+            resultMessage = message
             if reveal, !folders.isEmpty {
                 NSWorkspace.shared.activateFileViewerSelecting(folders)
             }
         }
+    }
+
+    private static let jpgExtensions: Set<String> = ["jpg", "jpeg"]
+
+    /// The photo's own file when it's a JPG; otherwise a JPG beside it with the same base name
+    /// (the camera's half of a RAW+JPG pair), matched case-insensitively.
+    private static func originalJPG(for source: URL) -> URL? {
+        if jpgExtensions.contains(source.pathExtension.lowercased()) { return source }
+        let folder = source.deletingLastPathComponent()
+        let base = source.deletingPathExtension().lastPathComponent
+        for ext in ["JPG", "jpg", "JPEG", "jpeg"] {
+            let candidate = folder.appendingPathComponent(base).appendingPathExtension(ext)
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+        }
+        return nil
     }
 }

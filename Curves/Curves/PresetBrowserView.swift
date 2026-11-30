@@ -9,8 +9,9 @@ import PhotoCatalog
 /// `@Query` on *any* model mutation, so the old query-backed body re-ran on every editor slider
 /// tick even though no preset had changed.
 ///
-/// Shows every global preset plus any "Keep Within Session" presets saved for the open photo's
-/// session (`sessionID`) — presets scoped to other sessions are filtered out in the fetch
+/// Used twice, one per `Scope`: `.session` lists the "Keep Within Session" presets saved for the
+/// open photo's session (`sessionID`), `.global` lists every global preset. Each is its own sidebar
+/// section, session presets above. Presets scoped to other sessions are filtered out in the fetch
 /// predicate itself. Global presets are grouped by `PresetFolder`; folders are created and
 /// presets filed into them from Settings > Presets (`PresetManagerView`). Grouping here is done in
 /// `body` directly: it's a pass over the (small, user-curated) preset list, never over
@@ -19,9 +20,17 @@ import PhotoCatalog
 /// Applying a preset (tapping its row) always adds a new **stage** to the currently-open photo —
 /// see `Preset`'s doc comment for why it's never a scene.
 struct PresetBrowserView: View {
+    enum Scope {
+        /// Only presets kept within `sessionID`'s session.
+        case session
+        /// Only global presets, grouped by folder.
+        case global
+    }
+
     var onApply: (Preset) -> Void
 
     let sessionID: UUID?
+    let scope: Scope
     @State private var presets: [Preset] = []
     @State private var folders: [PresetFolder] = []
     @Environment(\.modelContext) private var modelContext
@@ -29,19 +38,26 @@ struct PresetBrowserView: View {
     @State private var renamingPreset: Preset?
     @State private var renameText = ""
 
-    init(sessionID: UUID?, onApply: @escaping (Preset) -> Void) {
+    init(scope: Scope, sessionID: UUID?, onApply: @escaping (Preset) -> Void) {
         self.onApply = onApply
         self.sessionID = sessionID
+        self.scope = scope
     }
 
     private func reload() {
         let sessionID = sessionID
-        let presetDescriptor = FetchDescriptor<Preset>(
-            predicate: #Predicate { $0.sessionID == nil || $0.sessionID == sessionID },
-            sortBy: [SortDescriptor(\.name)]
-        )
-        presets = (try? modelContext.fetch(presetDescriptor)) ?? []
-        folders = (try? modelContext.fetch(FetchDescriptor<PresetFolder>(sortBy: [SortDescriptor(\.name)]))) ?? []
+        let predicate: Predicate<Preset>
+        switch scope {
+        case .session:
+            guard sessionID != nil else { presets = []; folders = []; return }
+            predicate = #Predicate { $0.sessionID != nil && $0.sessionID == sessionID }
+        case .global:
+            predicate = #Predicate { $0.sessionID == nil }
+        }
+        presets = (try? modelContext.fetch(FetchDescriptor<Preset>(predicate: predicate, sortBy: [SortDescriptor(\.name)]))) ?? []
+        folders = scope == .global
+            ? (try? modelContext.fetch(FetchDescriptor<PresetFolder>(sortBy: [SortDescriptor(\.name)]))) ?? []
+            : []
     }
 
     var body: some View {
@@ -52,20 +68,13 @@ struct PresetBrowserView: View {
         let folders = folders.filter { !$0.isDeleted && $0.modelContext != nil }
         Group {
             if presets.isEmpty {
-                Text("No Presets Saved")
+                Text(scope == .session ? "No Presets Saved in This Session" : "No Presets Saved")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if scope == .session {
+                ForEach(presets) { row(for: $0) }
             } else {
-                let sessionPresets = presets.filter(\.isSessionScoped)
-                let globalPresets = presets.filter { !$0.isSessionScoped }
-                if !sessionPresets.isEmpty {
-                    DisclosureGroup {
-                        ForEach(sessionPresets) { row(for: $0) }
-                    } label: {
-                        Label("This Session", systemImage: "folder.badge.person.crop")
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                let globalPresets = presets
                 ForEach(folders) { folder in
                     let contents = globalPresets.filter { $0.folder?.id == folder.id }
                     if !contents.isEmpty {
@@ -80,7 +89,7 @@ struct PresetBrowserView: View {
                 ForEach(globalPresets.filter { $0.folder == nil }) { row(for: $0) }
             }
         }
-        .task(id: PresetLibraryChanges.shared.generation) { reload() }
+        .task(id: TaskKey(generation: PresetLibraryChanges.shared.generation, sessionID: sessionID)) { reload() }
         .alert("Rename Preset", isPresented: Binding(
             get: { renamingPreset != nil },
             set: { if !$0 { renamingPreset = nil } }
@@ -95,6 +104,12 @@ struct PresetBrowserView: View {
                 }
             }
         }
+    }
+
+    /// Re-fetch when the library changes *or* the open photo moves to another session.
+    private struct TaskKey: Equatable {
+        let generation: Int
+        let sessionID: UUID?
     }
 
     private func row(for preset: Preset) -> some View {

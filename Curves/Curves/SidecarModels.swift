@@ -76,6 +76,8 @@ struct AssetBaseFieldSnapshot: Codable, Sendable {
     var editDetailEnabled: Bool
     var editLensCorrectionEnabled: Bool
     var editLensCorrectionIntensity: Double?
+    /// Optional so sidecars written before "Auto EXP" existed still decode (as on, its default).
+    var editAutoExposureEnabled: Bool?
     /// Optional so sidecars written before rotation existed still decode.
     var editOrientationQuarterTurns: Int?
     var editCropAngleDegrees: Double?
@@ -102,6 +104,7 @@ struct AssetBaseFieldSnapshot: Codable, Sendable {
         editDetailEnabled = asset.editDetailEnabled
         editLensCorrectionEnabled = asset.editLensCorrectionEnabled
         editLensCorrectionIntensity = asset.editLensCorrectionIntensity
+        editAutoExposureEnabled = asset.editAutoExposureEnabled
         editOrientationQuarterTurns = asset.editOrientationQuarterTurns
         editCropAngleDegrees = asset.editCropAngleDegrees
         editCropRectX = asset.editCropRectX
@@ -123,6 +126,7 @@ struct AssetBaseFieldSnapshot: Codable, Sendable {
         asset.editDetailEnabled = editDetailEnabled
         asset.editLensCorrectionEnabled = editLensCorrectionEnabled
         asset.editLensCorrectionIntensity = editLensCorrectionIntensity
+        asset.editAutoExposureEnabled = editAutoExposureEnabled ?? true
         asset.editOrientationQuarterTurns = editOrientationQuarterTurns
         asset.editCropAngleDegrees = editCropAngleDegrees
         asset.editCropRectX = editCropRectX

@@ -92,6 +92,22 @@ struct CullingGridView: View {
         .focused($isFocused)
         .onAppear { isFocused = true }
         .onKeyPress(action: handleKeyPress)
+        // Edit ▸ Select All (⌘A) while the grid has focus. Through the responder chain rather
+        // than only `.onKeyPress`, because the menu's key equivalent sees ⌘A first.
+        .onCommand(#selector(NSResponder.selectAll(_:)), perform: selectAllVisible)
+    }
+
+    /// Selects every photo currently shown in the grid — the active filter's results, with a
+    /// collapsed stack counted as its cover (same as clicking it). A no-op in Edit mode, which
+    /// gives up multi-select (see `isEditMode`).
+    private func selectAllVisible() {
+        guard !isEditMode else { return }
+        let order = clickableIDsInOrder
+        guard !order.isEmpty else { return }
+        selection = Set(order)
+        if lastClickedID.map({ !order.contains($0) }) ?? true {
+            lastClickedID = order.first
+        }
     }
 
     private func asset(for item: DisplayItem) -> PhotoAsset {
@@ -258,6 +274,11 @@ struct CullingGridView: View {
         let anchorID = lastClickedID ?? selection.first ?? order.first
         let currentIndex = anchorID.flatMap { order.firstIndex(of: $0) } ?? 0
         let extend = press.modifiers.contains(.shift)
+
+        if press.modifiers == .command, press.characters.lowercased() == "a" {
+            selectAllVisible()
+            return .handled
+        }
 
         switch press.key {
         case .leftArrow:
