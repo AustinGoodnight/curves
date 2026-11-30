@@ -23,6 +23,10 @@ public final class Session {
     public var createdDate: Date = Date()
     public var folderPath: String = ""
     public var folderBookmarkData: Data?
+    /// User-created labels ("music", "travel", …) for filtering the sidebar's session list. Plain
+    /// strings rather than a `Tag` model: the tag vocabulary is just the union over all sessions,
+    /// and the app target mirrors this into `KnownSessionFolders` so a library rebuild keeps it.
+    public var tags: [String] = []
 
     @Relationship(deleteRule: .nullify, inverse: \PhotoAsset.session)
     public var photos: [PhotoAsset]? = []

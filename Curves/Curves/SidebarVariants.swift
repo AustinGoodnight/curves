@@ -320,6 +320,7 @@ struct TilesStyleSidebar: View {
     private func subtitle(_ session: Session, sceneCount: Int) -> String {
         var parts = [session.createdDate.formatted(Self.dateFormat)]
         if sceneCount > 0 { parts.append("\(sceneCount) scene\(sceneCount == 1 ? "" : "s")") }
+        if !session.tags.isEmpty { parts.append(session.tags.joined(separator: ", ")) }
         return parts.joined(separator: " · ")
     }
 
@@ -876,6 +877,7 @@ struct HybridStyleSidebar: View {
     private func subtitle(_ session: Session, sceneCount: Int) -> String {
         var parts = [session.createdDate.formatted(Self.dateFormat)]
         if sceneCount > 0 { parts.append("\(sceneCount) scene\(sceneCount == 1 ? "" : "s")") }
+        if !session.tags.isEmpty { parts.append(session.tags.joined(separator: ", ")) }
         return parts.joined(separator: " · ")
     }
 

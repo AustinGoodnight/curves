@@ -29,6 +29,7 @@ enum CacheRebuilder {
 
         let session = Session(name: folderEntry.name, folderURL: folderURL)
         session.id = folderEntry.id
+        session.tags = folderEntry.tags ?? []
         context.insert(session)
 
         let importer = LibraryImporter()

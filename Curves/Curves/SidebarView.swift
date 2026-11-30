@@ -70,6 +70,11 @@ struct SidebarContext {
     /// Dropped files/folders, with the session row they landed on (if any).
     let onDropURLs: ([URL], Session?) -> Void
     let onRescanSession: (Session) -> Void
+    /// Every tag used on any session, sorted — the vocabulary the Tags submenu offers.
+    let allTags: [String]
+    let onToggleTag: (Session, String) -> Void
+    /// Asks for a new tag's name, then adds it to this session.
+    let onNewTag: (Session) -> Void
 
     func scenes(in session: Session) -> [PhotoScene] {
         scenesBySession[session.id] ?? []
@@ -105,6 +110,13 @@ struct SidebarView: View, Equatable {
     @AppStorage(AppSettingsKey.developerMode) private var developerMode = false
     @AppStorage(AppSettingsKey.importRawOnly) private var rawOnly = false
     @State private var isDropTargeted = false
+    @Environment(\.modelContext) private var modelContext
+    /// Tags the session list is filtered to (a session shows if it has any of them). Empty = all.
+    @State private var tagFilter: Set<String> = []
+    @State private var newTagSession: Session?
+    @State private var newTagName = ""
+    @State private var renamingTag: String?
+    @State private var renamedTagName = ""
 
     static func == (lhs: SidebarView, rhs: SidebarView) -> Bool {
         lhs.sessions == rhs.sessions && lhs.scenes == rhs.scenes
@@ -114,8 +126,32 @@ struct SidebarView: View, Equatable {
     }
 
     var body: some View {
-        variant
+        // Sessions number in the dozens, so walking their tags per pass is cheap — and reading
+        // `tags` here is what makes a tag edit (a field mutation `==` can't see) rerun this body.
+        let allTags = Array(Set(sessions.flatMap(\.tags))).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        variant(allTags: allTags)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !allTags.isEmpty { tagFilterBar(allTags) }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+            .alert("New Tag", isPresented: Binding(get: { newTagSession != nil }, set: { if !$0 { newTagSession = nil } })) {
+                TextField("Tag name", text: $newTagName)
+                Button("Add") {
+                    if let session = newTagSession { addTag(newTagName, to: session) }
+                    newTagSession = nil
+                }
+                Button("Cancel", role: .cancel) { newTagSession = nil }
+            } message: {
+                Text("e.g. music, travel, portraits")
+            }
+            .alert("Rename Tag", isPresented: Binding(get: { renamingTag != nil }, set: { if !$0 { renamingTag = nil } })) {
+                TextField("Tag name", text: $renamedTagName)
+                Button("Rename") {
+                    if let old = renamingTag { renameTag(old, to: renamedTagName) }
+                    renamingTag = nil
+                }
+                Button("Cancel", role: .cancel) { renamingTag = nil }
+            }
             .background(uiColors.sidebarBackground)
             .dropDestination(for: URL.self) { urls, _ in
                 guard !urls.isEmpty else { return false }
@@ -134,8 +170,8 @@ struct SidebarView: View, Equatable {
     }
 
     @ViewBuilder
-    private var variant: some View {
-        let context = makeContext()
+    private func variant(allTags: [String]) -> some View {
+        let context = makeContext(allTags: allTags)
         switch style {
         case .photos: PhotosStyleSidebar(context: context)
         case .tree: TreeStyleSidebar(context: context)
@@ -146,14 +182,20 @@ struct SidebarView: View, Equatable {
         }
     }
 
-    private func makeContext() -> SidebarContext {
+    private func makeContext(allTags: [String]) -> SidebarContext {
         var grouped: [UUID: [PhotoScene]] = [:]
         for scene in scenes {
             guard let id = scene.session?.id else { continue }
             grouped[id, default: []].append(scene)
         }
+        // Drop filter tags that no longer exist (renamed/deleted) so a stale filter can't hide
+        // every session with no visible chip to clear it.
+        let activeFilter = tagFilter.intersection(allTags)
+        let visibleSessions = activeFilter.isEmpty
+            ? sessions
+            : sessions.filter { !activeFilter.isDisjoint(with: $0.tags) }
         return SidebarContext(
-            sessions: sessions,
+            sessions: visibleSessions,
             scenesBySession: grouped,
             selection: currentSelection,
             select: select,
@@ -161,7 +203,13 @@ struct SidebarView: View, Equatable {
             onDeleteScene: onDeleteScene,
             onImport: onImport,
             onDropURLs: onDropURLs,
-            onRescanSession: onRescanSession
+            onRescanSession: onRescanSession,
+            allTags: allTags,
+            onToggleTag: toggleTag,
+            onNewTag: { session in
+                newTagName = ""
+                newTagSession = session
+            }
         )
     }
 
@@ -191,6 +239,93 @@ struct SidebarView: View, Equatable {
             selectedSession = scene.session
             selectedScene = scene
         }
+    }
+
+    // MARK: - Tags
+
+    private func tagFilterBar(_ allTags: [String]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                Image(systemName: "tag")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                ForEach(allTags, id: \.self) { tag in
+                    let isOn = tagFilter.contains(tag)
+                    Text(tag)
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(isOn ? uiColors.accentColor.opacity(0.3) : Color.white.opacity(0.07)))
+                        .overlay(Capsule().strokeBorder(isOn ? uiColors.accentColor : Color.clear, lineWidth: 1))
+                        .foregroundStyle(isOn ? Color.primary : Color.secondary)
+                        .contentShape(Capsule())
+                        .onTapGesture {
+                            if isOn { tagFilter.remove(tag) } else { tagFilter.insert(tag) }
+                        }
+                        .contextMenu {
+                            Button("Rename Tag…") {
+                                renamedTagName = tag
+                                renamingTag = tag
+                            }
+                            Button("Delete Tag", role: .destructive) { deleteTag(tag) }
+                        }
+                        .help(isOn ? "Showing sessions tagged “\(tag)” — click to remove" : "Show only sessions tagged “\(tag)”")
+                }
+                if !tagFilter.intersection(allTags).isEmpty {
+                    Button("Clear") { tagFilter = [] }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(uiColors.sidebarBackground)
+    }
+
+    private static func normalized(_ tag: String) -> String {
+        tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func toggleTag(_ session: Session, _ tag: String) {
+        if let index = session.tags.firstIndex(of: tag) {
+            session.tags.remove(at: index)
+        } else {
+            session.tags.append(tag)
+        }
+        persistTags(of: [session])
+    }
+
+    private func addTag(_ name: String, to session: Session) {
+        let tag = Self.normalized(name)
+        guard !tag.isEmpty, !session.tags.contains(tag) else { return }
+        session.tags.append(tag)
+        persistTags(of: [session])
+    }
+
+    private func renameTag(_ old: String, to name: String) {
+        let tag = Self.normalized(name)
+        guard !tag.isEmpty, tag != old else { return }
+        let affected = sessions.filter { $0.tags.contains(old) }
+        for session in affected {
+            session.tags = session.tags.map { $0 == old ? tag : $0 }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+        }
+        if tagFilter.remove(old) != nil { tagFilter.insert(tag) }
+        persistTags(of: affected)
+    }
+
+    private func deleteTag(_ tag: String) {
+        let affected = sessions.filter { $0.tags.contains(tag) }
+        for session in affected { session.tags.removeAll { $0 == tag } }
+        tagFilter.remove(tag)
+        persistTags(of: affected)
+    }
+
+    /// SwiftData is a cache here — `KnownSessionFolders` is what a library rebuild reads tags back from.
+    private func persistTags(of sessions: [Session]) {
+        try? modelContext.save()
+        for session in sessions { KnownSessionFolders.record(session) }
     }
 
     private var footer: some View {
@@ -315,6 +450,16 @@ struct SessionContextMenu: View {
 
     var body: some View {
         Button("New Scene…") { context.onNewScene(session) }
+        Menu("Tags") {
+            ForEach(context.allTags, id: \.self) { tag in
+                Toggle(tag, isOn: Binding(
+                    get: { session.tags.contains(tag) },
+                    set: { _ in context.onToggleTag(session, tag) }
+                ))
+            }
+            if !context.allTags.isEmpty { Divider() }
+            Button("New Tag…") { context.onNewTag(session) }
+        }
         Divider()
         Button("Import Into “\(session.name)”…") { context.onImport(session) }
         Button("Check Folder for New Photos") { context.onRescanSession(session) }

@@ -8,6 +8,8 @@ struct KnownSessionFolderEntry: Codable {
     var name: String
     var bookmarkData: Data?
     var folderPath: String
+    /// Optional so files written before tags existed still decode.
+    var tags: [String]?
 
     /// Same bookmark-first, path-fallback resolution as `Session.resolvedFolderURL()`.
     func resolvedURL() -> URL {
@@ -45,7 +47,8 @@ enum KnownSessionFolders {
         var entries = load()
         entries.removeAll { $0.id == session.id }
         entries.append(KnownSessionFolderEntry(
-            id: session.id, name: session.name, bookmarkData: session.folderBookmarkData, folderPath: session.folderPath
+            id: session.id, name: session.name, bookmarkData: session.folderBookmarkData, folderPath: session.folderPath,
+            tags: session.tags
         ))
         guard let data = try? JSONEncoder().encode(entries) else { return }
         let directory = fileURL.deletingLastPathComponent()
